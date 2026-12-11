@@ -1,14 +1,17 @@
 #include "ServoController.h"
 
+#include "../Config.h"
+
 #ifdef ARDUINO
 #include <Servo.h>
 #endif
 
 namespace revov {
+using namespace revov;
 
 // ---------------- Configuration ----------------
 constexpr uint8_t NUM_SERVOS = 3;
-const uint8_t SERVO_PIN[NUM_SERVOS] = {9, 10, 11};
+const uint8_t SERVO_PIN[NUM_SERVOS] = {PIN_GRIPPER_SERVO, PIN_Z_SERVO, PIN_DOOR_SERVO};
 
 // Per-servo travel limits (protects your mechanism)
 int MIN_ANGLE[NUM_SERVOS] = {0,   0,   0};

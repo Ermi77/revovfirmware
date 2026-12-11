@@ -13,8 +13,8 @@ namespace revov {
 #define SMART_PLANNER 1
 #endif
 
-// Plan length: one drink is always eight entries.
-constexpr uint8_t PLAN_SIZE = 8;
+// Plan length: one drink is nine entries (8 primitives + conveyor check).
+constexpr uint8_t PLAN_SIZE = 9;
 
 // Legacy fixed 8-step plan: every command is emitted.
 // Plans a single drink using explicit parameters (for multi-item orders).

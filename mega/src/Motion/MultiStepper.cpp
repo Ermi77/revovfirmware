@@ -146,6 +146,10 @@ void ms_update() {
 // ============================================================
 //  SERIAL INTERFACE
 // ============================================================
+#ifdef ARDUINO
+void ms_parseCommand(char* s);  // forward declaration
+#endif
+
 void ms_handleSerial() {
 #ifdef ARDUINO
     while (Serial.available()) {

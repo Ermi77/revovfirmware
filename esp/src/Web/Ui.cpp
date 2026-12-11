@@ -5,6 +5,7 @@
 #include "../Core/StateMachine.h"
 #include "../Core/StateTracker.h"
 #include "../Protocol/PinDriver.h"
+#include "../Sensors/Sensors.h"
 
 #ifdef ARDUINO
 #include <ArduinoJson.h>
@@ -15,7 +16,6 @@
 #endif
 
 #include "Pages.h"
-#include "PagesGz.h"
 #include "Brand.h"
 
 namespace revov {
@@ -54,7 +54,7 @@ void sendTo(uint8_t num, const char* json, size_t length) {
 }
 
 void sendAck(uint8_t num, const char* message) {
-    StaticJsonDocument<160> document;
+    JsonDocument document;
     document["type"] = "ack";
     document["message"] = message;
     char buffer[256];
@@ -62,7 +62,7 @@ void sendAck(uint8_t num, const char* message) {
 }
 
 void sendError(uint8_t num, const char* message) {
-    StaticJsonDocument<160> document;
+    JsonDocument document;
     document["type"] = "error";
     document["message"] = message;
     char buffer[256];
@@ -76,22 +76,81 @@ void sendError(uint8_t num, const char* message) {
 // funnel parameters. The strings match the funnel's own, so
 // the page shows the identical errors the serial console
 // prints for the same triplet.
+// Accepts both legacy single-drink format and new multi-item format.
 void submitOrderCommand(uint8_t num, JsonObjectConst root) {
-    if (!root["shelfId"].is<int>() || !root["quantity"].is<int>() ||
-        !root["startSlot"].is<int>()) {
-        sendError(num, "order requires shelfId, quantity, and startSlot");
+    Serial.println(F("[DBG-1] ws order received"));
+    // Check for new multi-item format first
+    JsonArrayConst items = root["items"].as<JsonArrayConst>();
+    if (!items.isNull()) {
+        // New multi-item format: {"type":"order","items":[{"shelf":0,"quantity":1,"startSlot":4},...]}
+        OrderItem parsedItems[MAX_ORDER_ITEMS]{};
+        uint8_t itemCount = 0;
+        for (JsonVariantConst item : items) {
+            if (!item.is<JsonObjectConst>()) {
+                sendError(num, "each item must be an object");
+                return;
+            }
+            JsonObjectConst itemObj = item.as<JsonObjectConst>();
+            if (!itemObj["shelf"].is<int>() || !itemObj["quantity"].is<int>() ||
+                !itemObj["startSlot"].is<int>()) {
+                sendError(num, "each item requires shelf, quantity, and startSlot");
+                return;
+            }
+            int shelf = itemObj["shelf"].as<int>();
+            int quantity = itemObj["quantity"].as<int>();
+            int startSlot = itemObj["startSlot"].as<int>();
+            // Protocol values: shelf 0..4, quantity 1..10, startSlot 0..9
+            if (shelf < 0 || shelf > 4) {
+                sendError(num, "shelf must be 0..4");
+                return;
+            }
+            if (quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
+                sendError(num, "quantity must be 1..10");
+                return;
+            }
+            if (startSlot < 0 || startSlot > 9) {
+                sendError(num, "startSlot must be 0..9");
+                return;
+            }
+            if (itemCount < MAX_ORDER_ITEMS) {
+                parsedItems[itemCount].shelf = static_cast<uint8_t>(shelf);
+                parsedItems[itemCount].quantity = static_cast<uint8_t>(quantity);
+                parsedItems[itemCount].startSlot = static_cast<uint8_t>(startSlot);
+                ++itemCount;
+            }
+        }
+        if (itemCount == 0) {
+            sendError(num, "order requires at least one item");
+            return;
+        }
+        const char* error = sm_submitOrderItems(parsedItems, itemCount, "web");
+        if (error) {
+            sendError(num, error);
+        } else {
+            sendAck(num, "OK order accepted");
+        }
         return;
     }
-    const long shelf = root["shelfId"].as<int>();
+
+    // Legacy single-drink format: {"type":"order","shelf":2,"quantity":1,"startSlot":4}
+    // OR old UI format: {"type":"order","shelfId":2,"quantity":1,"startSlot":4}
+    // Uses protocol values (0-based)
+    JsonVariantConst shelfVar = root["shelf"] | root["shelfId"];
+    if (!shelfVar.is<int>() || !root["quantity"].is<int>() ||
+        !root["startSlot"].is<int>()) {
+        sendError(num, "order requires shelf, quantity, and startSlot");
+        return;
+    }
+    const long shelf = shelfVar.as<int>();
     const long quantity = root["quantity"].as<int>();
     const long startSlot = root["startSlot"].as<int>();
     const char* error = nullptr;
-    if (shelf < 1 || shelf > SHELF_COUNT) {
-        error = "shelfId must be 1..5";
-    } else if (quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
-        error = "quantity must be 1..255";
-    } else if (startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
-        error = "startSlot must be 1..10";
+    if (shelf < 0 || shelf > 4) {
+        error = "shelf must be 0..4";
+    } else if (quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
+        error = "quantity must be 1..10";
+    } else if (startSlot < 0 || startSlot > 9) {
+        error = "startSlot must be 0..9";
     } else {
         error = sm_submitOrder(static_cast<uint8_t>(shelf),
                                static_cast<uint8_t>(quantity),
@@ -114,18 +173,19 @@ void submitOrderCommand(uint8_t num, JsonObjectConst root) {
 
 // A trajectory is a single drink through the identical intake
 // funnel, logged identically, tagged web-traj.
+// Uses protocol values (0-based): shelf 0..4, slot 0..9
 void submitTrajectoryCommand(uint8_t num, JsonObjectConst root) {
-    if (!root["shelfId"].is<int>() || !root["slot"].is<int>()) {
-        sendError(num, "trajectory requires shelfId and slot");
+    if (!root["shelf"].is<int>() || !root["slot"].is<int>()) {
+        sendError(num, "trajectory requires shelf and slot");
         return;
     }
-    const long shelf = root["shelfId"].as<int>();
+    const long shelf = root["shelf"].as<int>();
     const long slot = root["slot"].as<int>();
     const char* error = nullptr;
-    if (shelf < 1 || shelf > SHELF_COUNT) {
-        error = "shelfId must be 1..5";
-    } else if (slot < SLOT_FIRST || slot > SLOT_LAST) {
-        error = "startSlot must be 1..10";
+    if (shelf < 0 || shelf > 4) {
+        error = "shelf must be 0..4";
+    } else if (slot < 0 || slot > 9) {
+        error = "slot must be 0..9";
     } else {
         error = sm_submitOrder(static_cast<uint8_t>(shelf), 1,
                                static_cast<uint8_t>(slot), "web-traj");
@@ -178,10 +238,12 @@ void axisCommand(uint8_t num, JsonObjectConst root) {
             return;
         }
         target = root["position"].as<int>();
-        if (target < SHELF_FIRST || target > SHELF_LAST) {
+        // UI sends display values 1..5, convert to protocol 0..4
+        if (target < 1 || target > 5) {
             sendError(num, "position must be 1..5");
             return;
         }
+        target -= 1; // Convert to protocol shelf index
     }
     const char* error = sm_manualStep(isX ? DIR_X : DIR_Y,
                                       static_cast<uint8_t>(target));
@@ -290,12 +352,25 @@ void setLedCommand(uint8_t num, JsonObjectConst root) {
     }
 }
 
+void sensorStatusCommand(uint8_t num, JsonObjectConst root) {
+    (void)root;
+    JsonDocument document;
+    document["type"] = "sensor_status";
+    document["voltage"] = sensors_getVoltage();
+    document["batteryState"] = sensors_batteryStateName();
+    document["temperatureC"] = sensors_getTemperatureC();
+    document["temperatureF"] = sensors_getTemperatureF();
+    document["gsmStatus"] = sensors_gsmStatusName();
+    char buffer[512];
+    sendTo(num, buffer, serializeJson(document, buffer, sizeof(buffer)));
+}
+
 void handleCommand(uint8_t num, uint8_t* payload, size_t length) {
     char text[256];
     const size_t copy = length < sizeof(text) - 1 ? length : sizeof(text) - 1;
     memcpy(text, payload, copy);
     text[copy] = '\0';
-    StaticJsonDocument<256> document;
+    JsonDocument document;
     if (deserializeJson(document, text)) {
         sendError(num, "invalid JSON");
         return;
@@ -318,15 +393,19 @@ void handleCommand(uint8_t num, uint8_t* payload, size_t length) {
         // Mega Ready Signal: the operator presses READY to
         // release the primitive the machine is holding. In
         // simulation this arms the READY; the signal is
-        // logged either way.
-        eb_log("Mega Ready Signal Sent to ESP");
-        sm_signalReady();
-        sendAck(num, "OK mega ready signal");
+        // logged only when the ESP actually consumes it.
+        if (sm_signalReady()) {
+            sendAck(num, "OK mega ready signal");
+        } else {
+            sendAck(num, "OK mega ready signal (ignored: not waiting)");
+        }
     } else if (strcmp(type, "reset") == 0) {
         // Same path as the serial RESET command.
         eb_log("Instruction from ESP: RESET");
         sm_reset();
         sendAck(num, "OK reset");
+    } else if (strcmp(type, "sensors") == 0) {
+        sensorStatusCommand(num, root);
     } else {
         sendError(num, "unknown command type");
     }
@@ -347,15 +426,11 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
 
 void sendIndex() {
     Serial.println(F("[WEB] sim page request"));
-    // The page is pre-gzipped at build time. A phone joined
-    // to the sim AP has no internet, so it keeps its radio in
-    // power-save and every TCP burst waits for a wake-up
-    // (100-300 ms); sending 3.5x fewer bytes keeps the load
-    // under a second. The cache header makes reloads instant.
-    httpServer().sendHeader("Content-Encoding", "gzip");
+    // Serve INDEX_PAGE (uncompressed PROGMEM) directly.
+    // No gzip pipeline, no PagesGz.h regeneration step.
     httpServer().sendHeader("Cache-Control", "max-age=86400");
     httpServer().send_P(200, "text/html; charset=utf-8",
-                        (PGM_P)PAGE_GZ, PAGE_GZ_LEN);
+                        (PGM_P)INDEX_PAGE, sizeof(INDEX_PAGE) - 1);
 }
 
 // Brand imagery is embedded in firmware (Brand.h) so the
@@ -397,8 +472,6 @@ void webui_init() {
     serving = true;
     Serial.print(F("[BOOT] page bytes="));
     Serial.println(sizeof(INDEX_PAGE));
-    Serial.print(F("[BOOT] page gzip bytes="));
-    Serial.println(PAGE_GZ_LEN);
 #endif
 }
 

@@ -13,29 +13,34 @@ namespace {
 int8_t curX_slot = -1;
 int8_t curY_shelf = -1;
 
-// Fills the fixed eight-entry plan for one drink.
+// Fills the fixed nine-entry plan for one drink.
 // The skip flags are cleared here; the smart planner
 // sets them in its filter pass.
 void fillPlan(uint8_t shelf, uint8_t startSlot, Cmd* steps) {
+    // Convert planner shelf (1-5) to protocol shelf index (0-4)
+    const int8_t shelfIdx = static_cast<int8_t>(shelf - 1);
+    const int8_t dispenseShelfIdx = static_cast<int8_t>(DISPENSE_SHELF - 1);
+    
     steps[0] = {'X', static_cast<int8_t>(startSlot),
                 "move X to slot", false};
-    steps[1] = {'Y', static_cast<int8_t>(shelf),
+    steps[1] = {'Y', shelfIdx,
                 "move Y to shelf", false};
     steps[2] = {'Y', ACTION_PICK, "PICK", false};
-    steps[3] = {'Y', DISPENSE_SHELF,
+    steps[3] = {'Y', dispenseShelfIdx,
                 "move Y to dispense shelf", false};
     steps[4] = {'X', DISPENSE_SLOT,
                 "move X to dispense slot", false};
     steps[5] = {'Y', ACTION_DOOR_OPEN, "DOOR OPEN", false};
     steps[6] = {'Y', ACTION_PLACE, "PLACE", false};
     steps[7] = {'Y', ACTION_DOOR_CLOSE, "DOOR CLOSE", false};
+    steps[8] = {'Y', ACTION_CONVEYOR_FIRST + shelfIdx,
+                "CONVEYOR CHECK", false};
 }
 
-// A Y entry is a shelf move (1..SHELF_COUNT); every
-// other Y code is an action (PICK, PLACE, door) that
-// never changes the shelf position.
+// A Y entry is a shelf move (protocol uses 0..SHELF_COUNT-1).
+// Action codes start at ACTION_PICK (5), so shelf moves are strictly below that.
 bool isShelfMove(int8_t data) {
-    return data >= SHELF_FIRST && data <= SHELF_LAST;
+    return data < ACTION_PICK;
 }
 
 }  // namespace
@@ -89,7 +94,7 @@ uint8_t planOrderSmart(uint8_t shelfId, uint8_t startSlot, Cmd* steps,
                 step.skip = true;
             }
         } else {
-            // Action commands (PICK, PLACE, door) always
+            // Action commands (PICK, PLACE, door, conveyor check) always
             // run and are never skipped.
             ++sent;
         }

@@ -9,6 +9,7 @@
 namespace revov {
 
 namespace {
+using namespace revov;
 StepperAxis xAxis;
 StepperAxis yAxis1;
 StepperAxis yAxis2;
@@ -41,9 +42,13 @@ void setupSwitch(uint8_t pin) {
 }
 
 bool previousXHome = false;
+bool previousXLeft = false;
+bool previousXRight = false;
+bool previousYHome = false;
+bool previousYUp = false;
+bool previousYDown = false;
 bool previousYTop = false;
 bool previousYBottom = false;
-bool previousYHome = false;
 bool previousShelfLeft[SHELF_COUNT] = {};
 bool previousShelfRight[SHELF_COUNT] = {};
 bool previousDispense = false;
@@ -51,8 +56,8 @@ bool previousDispense = false;
 
 void ax_init() {
    xAxis.configure(PIN_X_STEP, PIN_X_DIR, PIN_X_ENABLE, "X");
-   yAxis1.configure(PIN_Y1_STEP, PIN_Y1_DIR, PIN_Y_ENABLE, "Y1");
-   yAxis2.configure(PIN_Y2_STEP, PIN_Y2_DIR, PIN_Y_ENABLE, "Y2");
+    yAxis1.configure(PIN_Y1_STEP, PIN_Y1_DIR, PIN_Y_ENABLE, "Y1");
+    yAxis2.configure(PIN_Y1_STEP, PIN_Y1_DIR, PIN_Y_ENABLE, "Y2");
    xAxis.setSpeed(X_SPEED_MAX_HZ);
    xAxis.setAcceleration(X_ACCELERATION);
    xAxis.setCurrent(X_CURRENT_MA);
@@ -66,9 +71,13 @@ void ax_init() {
    yAxis1.init();
    yAxis2.init();
    setupSwitch(X_HOME);
+   setupSwitch(X_LEFT_LIMIT);
+   setupSwitch(X_RIGHT_LIMIT);
+   setupSwitch(Y_HOME);
+   setupSwitch(Y_UP_LIMIT);
+   setupSwitch(Y_DOWN_LIMIT);
    setupSwitch(Y_TOP_LIMIT);
    setupSwitch(Y_BOTTOM_LIMIT);
-   setupSwitch(Y_HOME);
    const uint8_t left[] = {SHELF1_L_LIMIT, SHELF2_L_LIMIT, SHELF3_L_LIMIT,
                             SHELF4_L_LIMIT, SHELF5_L_LIMIT};
    const uint8_t right[] = {SHELF1_R_LIMIT, SHELF2_R_LIMIT, SHELF3_R_LIMIT,
@@ -101,18 +110,55 @@ bool ax_isBusy() { return xAxis.isBusy() || yAxis1.isBusy() || yAxis2.isBusy(); 
 void ax_update(uint32_t nowUs) { xAxis.update(nowUs); yAxis1.update(nowUs); yAxis2.update(nowUs); }
 void ax_updateLimits() {
    const bool xHome = switchActive(X_HOME);
+   const bool xLeft = switchActive(X_LEFT_LIMIT);
+   const bool xRight = switchActive(X_RIGHT_LIMIT);
+   const bool yHome = switchActive(Y_HOME);
+   const bool yUp = switchActive(Y_UP_LIMIT);
+   const bool yDown = switchActive(Y_DOWN_LIMIT);
    const bool yTop = switchActive(Y_TOP_LIMIT);
    const bool yBottom = switchActive(Y_BOTTOM_LIMIT);
-   const bool yHome = switchActive(Y_HOME);
-   if (xHome && !previousXHome) { xAxis.stop(); logSwitch(F("X_HOME")); }
-   if ((yTop && !previousYTop) || (yBottom && !previousYBottom) ||
-       (yHome && !previousYHome)) {
+
+   // X axis emergency stops
+   if (xLeft && !previousXLeft) {
+       xAxis.stop();
+       logSwitch(F("X_LEFT_LIMIT"));
+   }
+   if (xRight && !previousXRight) {
+       xAxis.stop();
+       logSwitch(F("X_RIGHT_LIMIT"));
+   }
+   if (xHome && !previousXHome) {
+       xAxis.stop();
+       logSwitch(F("X_HOME"));
+   }
+
+   // Y axis emergency stops
+   if (yUp && !previousYUp) {
        yAxis1.stop();
        yAxis2.stop();
-       if (yTop && !previousYTop) logSwitch(F("Y_TOP_LIMIT"));
-       if (yBottom && !previousYBottom) logSwitch(F("Y_BOTTOM_LIMIT"));
-       if (yHome && !previousYHome) logSwitch(F("Y_HOME"));
+       logSwitch(F("Y_UP_LIMIT"));
    }
+   if (yDown && !previousYDown) {
+       yAxis1.stop();
+       yAxis2.stop();
+       logSwitch(F("Y_DOWN_LIMIT"));
+   }
+   if (yTop && !previousYTop) {
+       yAxis1.stop();
+       yAxis2.stop();
+       logSwitch(F("Y_TOP_LIMIT"));
+   }
+   if (yBottom && !previousYBottom) {
+       yAxis1.stop();
+       yAxis2.stop();
+       logSwitch(F("Y_BOTTOM_LIMIT"));
+   }
+   if (yHome && !previousYHome) {
+       yAxis1.stop();
+       yAxis2.stop();
+       logSwitch(F("Y_HOME"));
+   }
+
    const uint8_t left[] = {SHELF1_L_LIMIT, SHELF2_L_LIMIT, SHELF3_L_LIMIT,
                            SHELF4_L_LIMIT, SHELF5_L_LIMIT};
    const uint8_t right[] = {SHELF1_R_LIMIT, SHELF2_R_LIMIT, SHELF3_R_LIMIT,
@@ -140,9 +186,13 @@ void ax_updateLimits() {
    const bool dispense = switchActive(DISPENSE_SWITCH);
    if (dispense && !previousDispense) logSwitch(F("DISPENSE_SWITCH shelf 3"));
    previousXHome = xHome;
+   previousXLeft = xLeft;
+   previousXRight = xRight;
+   previousYHome = yHome;
+   previousYUp = yUp;
+   previousYDown = yDown;
    previousYTop = yTop;
    previousYBottom = yBottom;
-   previousYHome = yHome;
    previousDispense = dispense;
 }
 void ax_stopAll() { xAxis.stop(); yAxis1.stop(); yAxis2.stop(); }

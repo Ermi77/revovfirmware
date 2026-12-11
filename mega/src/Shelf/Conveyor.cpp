@@ -43,4 +43,11 @@ void conv_setSpeed(uint32_t hz) {
     for (uint8_t i = 0; i < SHELF_COUNT; ++i) conveyors[i].setSpeed(hz);
 }
 
+bool conv_isAnyBusy() {
+    for (uint8_t i = 0; i < SHELF_COUNT; ++i) {
+        if (conveyors[i].isBusy()) return true;
+    }
+    return false;
+}
+
 }  // namespace revov

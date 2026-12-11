@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <cstring>
 
+#include "../../shared/RevoVProtocol.h"
+
 namespace revov {
 
 // Maximum number of drink items per order
@@ -10,9 +12,9 @@ constexpr uint8_t MAX_ORDER_ITEMS = 5;
 
 // Single drink selection within an order
 struct OrderItem {
-    uint8_t shelfId;      // 1..SHELF_COUNT
-    uint8_t quantity;     // 1..255
-    uint8_t startSlot;    // 1..SLOT_LAST
+    uint8_t shelf;       // 0..4 (protocol value)
+    uint8_t quantity;    // 1..10
+    uint8_t startSlot;   // 0..9 (protocol value)
 };
 
 // Extended order with multiple drink items
@@ -26,6 +28,7 @@ struct Order {
     // Multi-item support
     OrderItem items[MAX_ORDER_ITEMS];
     uint8_t itemCount = 0;
+    uint8_t totalQuantity = 0;
     bool isMultiItem = false;  // true = use items[], false = use legacy fields
 
     // Current processing state (runtime only, not persisted)
@@ -60,7 +63,7 @@ inline const OrderItem* orderCurrentItem(const Order& order) {
 
 // Legacy compatibility: get effective shelf/quantity/startSlot for current item
 inline uint8_t orderEffectiveShelf(const Order& order) {
-    if (const OrderItem* item = orderCurrentItem(order)) return item->shelfId;
+    if (const OrderItem* item = orderCurrentItem(order)) return item->shelf;
     return order.shelfId;
 }
 
@@ -94,8 +97,10 @@ inline void orderFromItems(Order& order, const OrderItem* items, uint8_t count,
     order = {};
     order.isMultiItem = true;
     order.itemCount = (count > MAX_ORDER_ITEMS) ? MAX_ORDER_ITEMS : count;
+    order.totalQuantity = 0;
     for (uint8_t i = 0; i < order.itemCount; ++i) {
         order.items[i] = items[i];
+        order.totalQuantity += items[i].quantity;
     }
     if (orderId && *orderId) {
         strncpy(order.orderId, orderId, sizeof(order.orderId) - 1);
@@ -103,7 +108,7 @@ inline void orderFromItems(Order& order, const OrderItem* items, uint8_t count,
     }
     // For backward compat: populate legacy fields from first item
     if (order.itemCount > 0) {
-        order.shelfId = order.items[0].shelfId;
+        order.shelfId = order.items[0].shelf;
         order.quantity = order.items[0].quantity;
         order.startSlot = order.items[0].startSlot;
     }

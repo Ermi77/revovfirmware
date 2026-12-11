@@ -13,4 +13,5 @@ long conv_position(uint8_t shelfId);
 void conv_update(uint32_t nowUs);
 void conv_stop();
 void conv_setSpeed(uint32_t hz);
+bool conv_isAnyBusy();
 }  // namespace revov

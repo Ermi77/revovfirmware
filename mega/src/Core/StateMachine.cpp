@@ -5,6 +5,7 @@
 #include "../Motion/Axes.h"
 #include "../Shelf/Conveyor.h"
 #include "../Homing/Home.h"
+#include "../ServiceMode/ServiceMode.h"
 #include <Arduino.h>
 #include <string.h>
 #include <stdlib.h>
@@ -38,7 +39,7 @@ void execute(char* text) {
     char* b = strtok(nullptr, " ");
     if (!op) return;
     if (!strcmp(op, "HELP")) {
-        Serial.println(F("help; x <slot>; xf/xb <steps>; y <shelf>; yf/yb <steps>; z up/down; grip close/open; pick/place; door open/close; conv 1..5; home; status; speed x/y/conv <hz>; stop"));
+        Serial.println(F("help; x <slot>; xf/xb <steps>; y <shelf>; yf/yb <steps>; z up/down; grip close/open; pick/place; door open/close; conv 1..5; home; status; speed x/y/conv <hz>; service enter; stop"));
         return;
     }
     if (!strcmp(op, "STATUS")) {
@@ -133,6 +134,11 @@ void execute(char* text) {
         error(F("bench mode disabled"));
         return;
 #endif
+    }
+    if (!strcmp(op, "SERVICE") && a && !strcmp(a, "ENTER")) {
+        svc_setActive(true);
+        Serial.println(F("OK service mode activated"));
+        return;
     }
     error(F("command"));
 }

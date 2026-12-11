@@ -62,24 +62,30 @@ bool parseOrder(JsonObjectConst object, Order& order, const char* orderId) {
         }
         OrderItem parsedItems[MAX_ORDER_ITEMS]{};
         uint8_t itemCount = 0;
+        uint16_t totalQty = 0;
         for (JsonVariantConst item : items) {
             if (!item.is<JsonObjectConst>()) {
                 return false;
             }
             JsonObjectConst itemObj = item.as<JsonObjectConst>();
-            if (!itemObj["shelfId"].is<int>() || !itemObj["quantity"].is<int>() ||
+            if (!itemObj["shelf"].is<int>() || !itemObj["quantity"].is<int>() ||
                 !itemObj["startSlot"].is<int>()) {
                 return false;
             }
-            int shelf = itemObj["shelfId"].as<int>();
+            int shelf = itemObj["shelf"].as<int>();
             int quantity = itemObj["quantity"].as<int>();
             int startSlot = itemObj["startSlot"].as<int>();
-            if (shelf < SHELF_FIRST || shelf > SHELF_LAST ||
-                quantity < 1 || quantity > MAX_ORDER_QUANTITY ||
-                startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
+            // Protocol values: shelf 0..4, quantity 1..10, startSlot 0..9
+            if (shelf < 0 || shelf > 4 ||
+                quantity < 1 || quantity > MAX_QTY_PER_ITEM ||
+                startSlot < 0 || startSlot > 9) {
                 return false;
             }
-            parsedItems[itemCount].shelfId = static_cast<uint8_t>(shelf);
+            totalQty += quantity;
+            if (totalQty > MAX_QTY_PER_ORDER) {
+                return false;
+            }
+            parsedItems[itemCount].shelf = static_cast<uint8_t>(shelf);
             parsedItems[itemCount].quantity = static_cast<uint8_t>(quantity);
             parsedItems[itemCount].startSlot = static_cast<uint8_t>(startSlot);
             ++itemCount;
@@ -90,17 +96,17 @@ bool parseOrder(JsonObjectConst object, Order& order, const char* orderId) {
         orderFromItems(order, parsedItems, itemCount, orderId);
         return true;
     }
-    // Legacy single-item format
-    if (!object["shelfId"].is<int>() || !object["quantity"].is<int>() ||
+    // Legacy single-item format (protocol values: shelf 0..4, qty 1..10, startSlot 0..9)
+    if (!object["shelf"].is<int>() || !object["quantity"].is<int>() ||
         !object["startSlot"].is<int>()) {
         return false;
     }
-    const int shelf = object["shelfId"].as<int>();
+    const int shelf = object["shelf"].as<int>();
     const int quantity = object["quantity"].as<int>();
     const int startSlot = object["startSlot"].as<int>();
-    if (shelf < SHELF_FIRST || shelf > SHELF_LAST ||
-        quantity < 1 || quantity > MAX_ORDER_QUANTITY ||
-        startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
+    if (shelf < 0 || shelf > 4 ||
+        quantity < 1 || quantity > MAX_QTY_PER_ITEM ||
+        startSlot < 0 || startSlot > 9) {
         return false;
     }
     order = {};
@@ -329,6 +335,13 @@ bool ws_publishDrinkOutcome(const char* orderId, uint8_t drinkIndex,
     (void)drinkIndex;
     (void)status;
     return false;
+#endif
+}
+
+void ws_broadcastTXT(const char* json) {
+#ifdef ARDUINO
+    if (!connected || !json) return;
+    socket.sendTXT(json);
 #endif
 }
 

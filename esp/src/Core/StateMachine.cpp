@@ -17,31 +17,42 @@
 
 namespace revov {
 namespace {
-
-// The conveyor advance is dispatched as step 9, past
-// the eight drink steps, so its trace line carries no
-// /8 denominator.
-constexpr uint8_t CONVEYOR_STEP = 9;
-
-State state = State::IDLE;
-bool autoRun = false;
-bool haveActive = false;
-bool conveyorPending = false;
-bool manipulatorAtHome = true;
-uint8_t drinkIndex = 0;
-uint8_t retryCount = 0;
-uint8_t stepIndex = 0;
-uint32_t readyDeadline = 0;
-uint32_t lastProgressMs = 0;
-uint32_t dispatchTime = 0;
-uint32_t conveyorAdvances = 0;
-Order activeOrder{};
-Cmd steps[8]{};
-uint8_t stepCount = 0;
-bool manualPending = false;
-uint8_t manualDir = 0;
-uint8_t manualData = 0;
-bool manualReadyPending = false;
+ 
+ // The conveyor check is step 9 (index 8), part of the
+ // nine-entry plan per drink. Homing is step 10, executed
+ // once at the end of the order.
+ constexpr uint8_t CONVEYOR_STEP = 9;
+ constexpr uint8_t HOMING_STEP = 10;
+ 
+  State state = State::IDLE;
+  bool autoRun = false;
+  bool haveActive = false;
+  bool manipulatorAtHome = true;
+  uint8_t drinkIndex = 0;
+  uint8_t retryCount = 0;
+  uint8_t stepIndex = 0;
+  uint32_t readyDeadline = 0;
+  uint32_t lastProgressMs = 0;
+  uint32_t dispatchTime = 0;
+  uint32_t conveyorAdvances = 0;
+  Order activeOrder{};
+  Cmd steps[9]{};
+  uint8_t stepCount = 0;
+  bool manualPending = false;
+  uint8_t manualDir = 0;
+  uint8_t manualData = 0;
+  bool manualReadyPending = false;
+  bool pausedFlag = false;
+  bool homingPending = false;  // True when HOMING (step 10) is awaiting READY
+  
+  // Current step being executed (for completion logging)
+  uint8_t currentStep = 0;
+  uint8_t currentDir = 0;
+  uint8_t currentData = 0;
+  
+  // Tracked position for FROM...TO labels
+  int8_t lastXSlot = -1;
+  int8_t lastYShelf = -1;
 
 // SIM_MODE pick routine: the atomic PICK primitive
 // expanded into the manipulator's internal sequence —
@@ -174,7 +185,7 @@ const char* submitOrder(const Order& order) {
         return "order queue full";
     }
     // Validate first item or legacy fields
-    uint8_t shelfId = orderIsMultiItem(order) ? order.items[0].shelfId : order.shelfId;
+    uint8_t shelfId = orderIsMultiItem(order) ? order.items[0].shelf : order.shelfId;
     uint8_t quantity = orderIsMultiItem(order) ? order.items[0].quantity : order.quantity;
     uint8_t startSlot = orderIsMultiItem(order) ? order.items[0].startSlot : order.startSlot;
     
@@ -190,7 +201,7 @@ const char* submitOrder(const Order& order) {
     // Validate all items if multi-item
     if (orderIsMultiItem(order)) {
         for (uint8_t i = 0; i < order.itemCount; ++i) {
-            if (order.items[i].shelfId < 1 || order.items[i].shelfId > SHELF_COUNT) {
+            if (order.items[i].shelf < 1 || order.items[i].shelf > SHELF_COUNT) {
                 return "shelfId must be 1..5";
             }
             if (order.items[i].quantity < 1 || order.items[i].quantity > MAX_ORDER_QUANTITY) {
@@ -211,7 +222,6 @@ void resetMachine() {
     oq_clear();
     inv_resetAll();
     haveActive = false;
-    conveyorPending = false;
     conveyorAdvances = 0;
     autoRun = false;
     manualPending = false;
@@ -219,8 +229,12 @@ void resetMachine() {
     routineActive = false;
     routineCount = 0;
     routineIndex = 0;
+    homingPending = false;
     state = State::IDLE;
     st_noteReset();
+    lastXSlot = -1;
+    lastYShelf = -1;
+    eb_resetLabelTracking();
 #if SMART_PLANNER
     // Reset doubles as the ESP-side home analogue:
     // the position is unknown until a move settles.
@@ -246,14 +260,14 @@ void printStatus() {
     Serial.print(F(" queue="));
     Serial.print(oq_size());
     Serial.print(F(" active="));
-    if (haveActive) {
+        if (haveActive) {
         const OrderItem* currentItem = orderCurrentItem(activeOrder);
         if (currentItem) {
             Serial.print(activeOrder.currentItemIndex);
             Serial.print('/');
             Serial.print(activeOrder.itemCount);
             Serial.print(':');
-            Serial.print(currentItem->shelfId);
+            Serial.print(currentItem->shelf);
             Serial.print(',');
             Serial.print(currentItem->quantity);
             Serial.print(',');
@@ -298,44 +312,45 @@ void startNextOrder() {
     orderResetRuntime(activeOrder);
     const OrderItem* currentItem = orderCurrentItem(activeOrder);
     if (currentItem) {
-        inv_setNextSlot(currentItem->shelfId, currentItem->startSlot);
-        eb_orderStart(currentItem->shelfId, orderTotalDrinks(activeOrder),
-                      currentItem->startSlot);
-        eb_nextSlot(currentItem->shelfId, currentItem->startSlot);
+        inv_setNextSlot(currentItem->shelf, currentItem->startSlot);
+        // Print order start with all items
+        eb_orderStartItems(activeOrder.itemCount, activeOrder.items);
     } else {
         // Legacy single-item order
         inv_setNextSlot(activeOrder.shelfId, activeOrder.startSlot);
-        eb_orderStart(activeOrder.shelfId, activeOrder.quantity,
-                      activeOrder.startSlot);
-        eb_nextSlot(activeOrder.shelfId, activeOrder.startSlot);
+        OrderItem singleItem = {activeOrder.shelfId, activeOrder.quantity, activeOrder.startSlot};
+        eb_orderStartItems(1, &singleItem);
     }
     drinkIndex = 0;
     retryCount = 0;
     stepIndex = 0;
-    conveyorPending = false;
     conveyorAdvances = 0;
     haveActive = true;
     manipulatorAtHome = false;
     stepCount = 0;
+    lastXSlot = -1;
+    lastYShelf = -1;
+    homingPending = false;
+    eb_resetLabelTracking();
     noteProgress();
 }
 
 bool prepareDrink() {
     const OrderItem* currentItem = orderCurrentItem(activeOrder);
     if (currentItem) {
-        activeOrder.startSlot = inv_nextSlot(currentItem->shelfId);
+        activeOrder.startSlot = inv_nextSlot(currentItem->shelf);
 #if SMART_PLANNER
-        stepCount = planOrderSmart(currentItem->shelfId, activeOrder.startSlot, steps, PLAN_SIZE);
+        stepCount = planOrderSmart(currentItem->shelf, activeOrder.startSlot, steps, 9);
 #else
-        stepCount = planOrder(currentItem->shelfId, activeOrder.startSlot, steps, PLAN_SIZE);
+        stepCount = planOrder(currentItem->shelf, activeOrder.startSlot, steps, 9);
 #endif
     } else {
         // Legacy single-item order
         activeOrder.startSlot = inv_nextSlot(activeOrder.shelfId);
 #if SMART_PLANNER
-        stepCount = planOrderSmart(activeOrder, steps, PLAN_SIZE);
+        stepCount = planOrderSmart(activeOrder, steps, 9);
 #else
-        stepCount = planOrder(activeOrder, steps, PLAN_SIZE);
+        stepCount = planOrder(activeOrder, steps, 9);
 #endif
     }
     stepIndex = 0;
@@ -348,37 +363,37 @@ bool prepareDrink() {
 void dispatchCurrent() {
     if (!haveActive) startNextOrder();
     if (!haveActive) return;
-    if (conveyorPending) {
-        const uint8_t command = conveyorCodeForShelf(activeOrder.shelfId);
-        eb_step(CONVEYOR_STEP, 0, DIR_Y, command);
-        pd_send(DIR_Y, command);
-    } else {
-        if (stepCount == 0 && !prepareDrink()) {
-            state = State::ERROR;
-            Serial.println(F("ERR unable to plan order"));
-            return;
-        }
-#if SMART_PLANNER
-        // The smart planner flagged no-op moves at
-        // plan time. Walk the plan in order: trace
-        // each skipped entry, then dispatch the next
-        // real command. Actions are never flagged and
-        // the plan ends on DOOR_CLOSE, so this always
-        // lands on an entry that is sent — and a
-        // skipped entry never arms the READY wait.
-        while (stepIndex < PLAN_SIZE && steps[stepIndex].skip) {
-            eb_stepSkip(static_cast<uint8_t>(stepIndex + 1),
-                        stepCount, steps[stepIndex].axis,
-                        steps[stepIndex].data);
-            ++stepIndex;
-        }
-#endif
-        const Cmd& step = steps[stepIndex];
-        const uint8_t dir = step.axis == 'X' ? DIR_X : DIR_Y;
-        eb_step(static_cast<uint8_t>(stepIndex + 1), stepCount,
-                dir, static_cast<uint8_t>(step.data));
-        pd_send(dir, static_cast<uint8_t>(step.data));
+
+    if (stepCount == 0 && !prepareDrink()) {
+        state = State::ERROR;
+        Serial.println(F("ERR unable to plan order"));
+        return;
     }
+#if SMART_PLANNER
+    // The smart planner flagged no-op moves at
+    // plan time. Walk the plan in order: trace
+    // each skipped entry, then dispatch the next
+    // real command. Actions are never flagged and
+    // the plan ends on CONVEYOR_CHECK, so this always
+    // lands on an entry that is sent — and a
+    // skipped entry never arms the READY wait.
+    while (stepIndex < 9 && steps[stepIndex].skip) {
+        eb_stepSkip(static_cast<uint8_t>(stepIndex + 1),
+                    10, steps[stepIndex].axis,
+                    steps[stepIndex].data);
+        ++stepIndex;
+    }
+#endif
+    const Cmd& step = steps[stepIndex];
+    const uint8_t dir = step.axis == 'X' ? DIR_X : DIR_Y;
+    
+    // Store current step info for completion logging
+    currentStep = static_cast<uint8_t>(stepIndex + 1);
+    currentDir = dir;
+    currentData = static_cast<uint8_t>(step.data);
+    
+    pd_send(dir, static_cast<uint8_t>(step.data));
+    
     state = State::WAITING_FOR_READY;
     manualReadyPending = pd_isSimulation();
     readyDeadline = millis() + READY_TIMEOUT_MS;
@@ -387,22 +402,45 @@ void dispatchCurrent() {
 }
 
 void finishPrimitive() {
-    if (conveyorPending) {
-        // The conveyor advance settled: the row wrapped,
-        // so the shelf restarts from the first slot.
-        const uint8_t shelf = orderEffectiveShelf(activeOrder);
-        st_noteStep(DIR_Y, conveyorCodeForShelf(shelf));
+    // The planned primitive settled: fold it into the tracked
+    // physical state before the step counter advances, so a
+    // primitive that times out and is retried is never noted.
+    const uint8_t dir =
+        steps[stepIndex].axis == 'X' ? DIR_X : DIR_Y;
+    const uint8_t data =
+        static_cast<uint8_t>(steps[stepIndex].data);
+    st_noteStep(dir, data);
 #if SMART_PLANNER
-        // The belt shifted every column by one slot:
-        // the X mapping resets to the dispensing area,
-        // the shelf the manipulator sits on is unchanged.
-        pl_noteConveyorSettled();
+    // The planner tracks the settled position so a
+    // later move to the same target is a no-op.
+    pl_noteSettled(dir, data);
 #endif
-        inv_resetSlots(shelf);
-        conveyorPending = false;
-        ++conveyorAdvances;
-        eb_nextSlot(shelf, SLOT_FIRST);
-        eb_drinkEnd();
+    // The plan has 9 entries (0-8): X, Y, PICK, Y, X, DOOR_OPEN, PLACE, DOOR_CLOSE, CONVEYOR_CHECK
+    // Drink completes when the last entry (CONVEYOR_CHECK, index 8) settles.
+    uint32_t deltaMs = millis() - dispatchTime;
+    
+    if (stepIndex == 8) {
+        // CONVEYOR_CHECK step (step 9)
+        const uint8_t shelf = orderEffectiveShelf(activeOrder);
+        const uint8_t nextSlot = inv_nextSlot(shelf);
+        bool advance = inv_shouldAdvance(shelf);
+        eb_conveyorCheckStep(9, 10, shelf, nextSlot, advance);
+    } else {
+        // Regular step - use combined completion logging
+        eb_stepComplete(currentStep, 10, currentDir, currentData, deltaMs);
+        // Advance label tracking for FROM...TO display
+        eb_advanceLabelTracking(currentDir, currentData);
+    }
+    
+    if (++stepIndex >= 9) {
+        ++drinkIndex;
+        retryCount = 0;
+        eb_drinkOk(activeOrder.orderId, drinkIndex);
+        publishDrinkOutcome(activeOrder.orderId, drinkIndex, "ok");
+        const uint8_t shelf = orderEffectiveShelf(activeOrder);
+        const uint8_t next = static_cast<uint8_t>(inv_nextSlot(shelf) + 1);
+        inv_setNextSlot(shelf, next);
+        // Note: nextSlot is updated internally but not printed to serial monitor
         // Check if we've completed all drinks for the current item
         const OrderItem* currentItem = orderCurrentItem(activeOrder);
         uint8_t currentItemQty = currentItem ? currentItem->quantity : activeOrder.quantity;
@@ -412,74 +450,24 @@ void finishPrimitive() {
                 // Advanced to next item - reset drink index and prepare next drink
                 drinkIndex = 0;
                 stepCount = 0;
+                stepIndex = 0;
             } else {
-                // Order complete
-                oq_markDispensed();
-                haveActive = false;
-                manipulatorAtHome = true;
-                eb_orderDone(shelf, activeOrder.quantity,
-                             conveyorAdvances, inv_nextSlot(shelf));
-                state = State::IDLE;
-                if (autoRun) dispatchCurrent();
+                // Order complete - execute HOMING as step 10
+                eb_orderDone(activeOrder.quantity, conveyorAdvances);
+                const uint8_t homingData = ACTION_HOME;
+                pd_send(DIR_Y, homingData);
+                homingPending = true;
+                state = State::WAITING_FOR_READY;
+                manualReadyPending = pd_isSimulation();
+                readyDeadline = millis() + READY_TIMEOUT_MS;
+                dispatchTime = millis();
+                noteProgress();
                 return;
             }
-        }
-        stepCount = 0;
-    } else {
-        // The planned primitive settled: fold it into the tracked
-        // physical state before the step counter advances, so a
-        // primitive that times out and is retried is never noted.
-        const uint8_t dir =
-            steps[stepIndex].axis == 'X' ? DIR_X : DIR_Y;
-        const uint8_t data =
-            static_cast<uint8_t>(steps[stepIndex].data);
-        st_noteStep(dir, data);
-#if SMART_PLANNER
-        // The planner tracks the settled position so a
-        // later move to the same target is a no-op.
-        pl_noteSettled(dir, data);
-#endif
-        // The plan always ends on DOOR_CLOSE, so the
-        // drink completes when the last entry settles.
-        if (++stepIndex >= PLAN_SIZE) {
-            ++drinkIndex;
-            retryCount = 0;
-            eb_drinkOk(activeOrder.orderId, drinkIndex);
-            publishDrinkOutcome(activeOrder.orderId, drinkIndex, "ok");
-            const uint8_t shelf = orderEffectiveShelf(activeOrder);
-            const uint8_t next = static_cast<uint8_t>(inv_nextSlot(shelf) + 1);
-            inv_setNextSlot(shelf, next);
-            eb_nextSlot(shelf, next);
-            // Check if we've completed all drinks for the current item
-            const OrderItem* currentItem = orderCurrentItem(activeOrder);
-            uint8_t currentItemQty = currentItem ? currentItem->quantity : activeOrder.quantity;
-            if (inv_shouldAdvance(shelf)) {
-                eb_conveyorCheck(next, SLOTS_PER_SHELF, true);
-                conveyorPending = true;
-            } else {
-                eb_conveyorCheck(next, SLOTS_PER_SHELF, false);
-                eb_drinkEnd();
-                if (drinkIndex >= currentItemQty) {
-                    // Move to next item if multi-item order
-                    if (orderIsMultiItem(activeOrder) && orderAdvanceDrink(activeOrder)) {
-                        // Advanced to next item - reset drink index and prepare next drink
-                        drinkIndex = 0;
-                        stepCount = 0;
-                    } else {
-                        // Order complete
-                        oq_markDispensed();
-                        haveActive = false;
-                        manipulatorAtHome = true;
-                        eb_orderDone(shelf, activeOrder.quantity,
-                                     conveyorAdvances,
-                                     inv_nextSlot(shelf));
-                        state = State::IDLE;
-                        if (autoRun) dispatchCurrent();
-                        return;
-                    }
-                }
-                stepCount = 0;
-            }
+        } else {
+            // More drinks in current item - prepare next drink
+            stepCount = 0;
+            stepIndex = 0;
         }
     }
     state = State::IDLE;
@@ -609,7 +597,7 @@ void executeCommand(char* command) {
                 return;
             }
             // Copy to item array
-            items[itemCount].shelfId = parsed.shelfId;
+            items[itemCount].shelf = parsed.shelfId;
             items[itemCount].quantity = parsed.quantity;
             items[itemCount].startSlot = parsed.startSlot;
             ++itemCount;
@@ -657,7 +645,6 @@ void sm_init() {
     state = State::IDLE;
     autoRun = false;
     haveActive = false;
-    conveyorPending = false;
     conveyorAdvances = 0;
     manipulatorAtHome = true;
     retryCount = 0;
@@ -676,6 +663,7 @@ void sm_init() {
     );
     pd_init();
     st_updateLed();
+    eb_resetLabelTracking();
 #if SMART_PLANNER
     // Boot: the position is unknown until endstops
     // or a settled move confirm it.
@@ -687,7 +675,6 @@ void sm_init() {
 void sm_update() {
     sched_update();
     if (state == State::WAITING_FOR_READY && pd_readyReceived()) {
-        eb_ready(millis() - dispatchTime);
         manualReadyPending = false;
         if (manualPending) {
             manualPending = false;
@@ -709,6 +696,17 @@ void sm_update() {
                 state = State::IDLE;
                 noteProgress();
             }
+        } else if (homingPending) {
+            // HOMING completed - order is fully done
+            uint32_t deltaMs = millis() - dispatchTime;
+            eb_homingComplete(deltaMs);
+            homingPending = false;
+            const uint8_t shelf = orderEffectiveShelf(activeOrder);
+            oq_markDispensed();
+            haveActive = false;
+            manipulatorAtHome = true;
+            state = State::IDLE;
+            if (autoRun) dispatchCurrent();
         } else {
             finishPrimitive();
         }
@@ -731,14 +729,14 @@ void sm_update() {
             // The whole drink is retried from step 1 at the
             // same slot: nextSlot is only advanced once the
             // final step settles, so a timeout never skips a
-            // slot. The conveyor advance is step 9 and warns
-            // without the /8 denominator.
-            if (conveyorPending) {
+            // slot. The conveyor check is step 9 and warns
+            // with the /10 denominator.
+            if (stepIndex == 8) {
                 eb_warn(CONVEYOR_STEP, 0, retryCount,
                         DRINK_RETRY_LIMIT);
             } else {
                 eb_warn(static_cast<uint8_t>(stepIndex + 1),
-                        stepCount, retryCount, DRINK_RETRY_LIMIT);
+                        10, retryCount, DRINK_RETRY_LIMIT);
             }
             state = State::IDLE;
             stepCount = 0;
@@ -767,10 +765,7 @@ void sm_update() {
                     oq_markDispensed();
                     haveActive = false;
                     manipulatorAtHome = true;
-                    eb_orderDone(activeOrder.shelfId,
-                                 activeOrder.quantity,
-                                 conveyorAdvances,
-                                 inv_nextSlot(activeOrder.shelfId));
+                    eb_orderDone(activeOrder.quantity, conveyorAdvances);
                 } else if (autoRun) {
                     dispatchCurrent();
                 }
@@ -875,6 +870,51 @@ const char* sm_startPickRoutine() {
     routineActive = true;
     dispatchRoutinePhase();
     return nullptr;
+}
+
+// Submit multiple OrderItems at once. Validates and enqueues.
+// Returns nullptr on success, or a static error string.
+const char* sm_submitOrderItems(const OrderItem* items, uint8_t itemCount, const char* source) {
+    (void)source;
+    if (state == State::ERROR) {
+        return "machine halted; send reset";
+    }
+    if (oq_size() >= ORDER_QUEUE_CAPACITY) {
+        return "order queue full";
+    }
+    if (!items || itemCount == 0 || itemCount > MAX_ORDER_ITEMS) {
+        return "invalid item count";
+    }
+    Order order{};
+    orderFromItems(order, items, itemCount);
+    oq_submitOrder(order);
+    return nullptr;
+}
+
+// Pause all operations
+void sm_pauseAll() {
+    pausedFlag = true;
+    autoRun = false;
+}
+
+// Resume all operations
+void sm_resumeAll() {
+    pausedFlag = false;
+}
+
+// Check if operations are paused
+bool sm_isPaused() {
+    return pausedFlag;
+}
+
+// Check if service mode is active
+bool sm_isServiceActive() {
+    return digitalRead(PIN_SERVICE_ACTIVE) == HIGH;
+}
+
+// Service mode update (called from main loop)
+void serviceMode_update() {
+    // Service mode handled elsewhere or not implemented on ESP
 }
 
 }  // namespace revov

@@ -15,6 +15,7 @@
 #include "Order/OrderQueue.h"
 #include "Protocol/PinDriver.h"
 #include "Protocol/ReadyHandler.h"
+#include "Sensors/Sensors.h"
 #include "Trajectory/Planner.h"
 #include "Web/Ui.h"
 
@@ -37,15 +38,12 @@ bool staAnnounced = false;
 uint32_t lastWifiKeepAlive = 0;
 uint32_t lastStatusMs = 0;
 
-// Registers the mDNS hostname so the sim page is reachable
-// as http://revov.local/ on the served interface.
 void startMdns() {
     if (MDNS.begin("revov")) {
         MDNS.addService("http", "tcp", static_cast<uint16_t>(revov::WEB_UI_PORT));
     }
 }
 
-// Prints the sim page URL on the served interface.
 void announceSimPage() {
     const IPAddress address =
 #ifdef SIM_MODE
@@ -59,9 +57,6 @@ void announceSimPage() {
     Serial.println();
 }
 
-// Prints the station address once the board joins
-// the local network, so LAN devices know where to
-// reach the page.
 void announceStaPage() {
     Serial.print(F("[NET] sta page: http://"));
     Serial.print(WiFi.localIP());
@@ -69,21 +64,13 @@ void announceStaPage() {
     Serial.println();
 }
 
-// Net/WebSocket.cpp stays untouched, so the Wi-Fi keep-alive
-// lives here: when an SSID is configured but the station is
-// down, retry every keep-alive interval, and announce the
-// sim page URL once the link is up.
 void wifiKeepAlive() {
 #ifdef SIM_MODE
-    // The sim page is served from the soft AP, which is up
-    // for the whole run; announce once mDNS has registered.
     if (!pageAnnounced) {
         pageAnnounced = true;
         startMdns();
         announceSimPage();
     }
-    // The station link takes a few seconds to associate;
-    // announce the LAN address as soon as it is up.
     if (!staAnnounced && WiFi.status() == WL_CONNECTED) {
         staAnnounced = true;
         announceStaPage();
@@ -264,9 +251,6 @@ void handleSerialInput() {
 }
 }
 
-// The unit-test build compiles this file alongside the
-// test suites, which own setup()/loop() there, so the
-// sketch entry points are excluded from test builds.
 #ifndef UNIT_TEST
 #ifndef PIO_UNIT_TESTING
 void setup() {
@@ -281,12 +265,6 @@ void setup() {
     Serial.print(F("[BOOT] ws host set="));
     Serial.println(revov::WEBSOCKET_HOST[0] != '\0' ? 1 : 0);
 #ifdef SIM_MODE
-    // The sim console is served from a soft AP so the order
-    // form, trajectory box, reset, and LED are reachable
-    // without backend credentials or a station network.
-    // A station link to the configured network runs
-    // alongside the AP, so the board also has internet
-    // and is reachable from the LAN.
     WiFi.mode(WIFI_AP_STA);
     const bool apStarted =
         WiFi.softAP(revov::SIM_AP_SSID, revov::SIM_AP_PASSWORD);
@@ -301,9 +279,6 @@ void setup() {
     Serial.println(WiFi.softAPIP().toString());
 #else
     WiFi.mode(WIFI_STA);
-    // Default DTIM sleep adds 100-300 ms to every request
-    // on the station interface; keep the radio awake for
-    // the web UI. (No-op for the sim soft AP.)
     WiFi.setSleep(false);
     if (revov::WIFI_SSID[0] != '\0') {
         WiFi.begin(revov::WIFI_SSID, revov::WIFI_PASSWORD);
@@ -313,7 +288,12 @@ void setup() {
     }
 #endif
     revov::sm_init();
+    revov::sensors_init();
+    revov::gsm_init();
     Serial.println(F("[BOOT] state machine initialized"));
+
+    pinMode(revov::PIN_SERVICE_ACTIVE, INPUT);
+
     revov::eb_init();
     revov::webui_init();
     Serial.println(F("[BOOT] web ui initialized"));
@@ -329,34 +309,64 @@ void loop() {
     revov::ws_maintain();
     revov::checkBackendContact();
     revov::webui_service();
-    revov::Order incoming[revov::ORDER_QUEUE_CAPACITY]{};
-    uint8_t count = 0;
-    if (revov::ws_pollOrder(incoming, count)) {
-        Serial.print(F("[NET] polled "));
-        Serial.print(count);
-        Serial.println(F(" order(s)"));
-        for (uint8_t i = 0; i < count; ++i) {
-            Serial.print(F("[NET] order id="));
-            Serial.print(incoming[i].orderId);
-            if (revov::orderIsMultiItem(incoming[i])) {
-                Serial.print(F(" items="));
-                Serial.print(incoming[i].itemCount);
-            } else {
-                Serial.print(F(" shelf="));
-                Serial.print(incoming[i].shelfId);
-                Serial.print(F(" qty="));
-                Serial.print(incoming[i].quantity);
-                Serial.print(F(" slot="));
-                Serial.print(incoming[i].startSlot);
-            }
-            Serial.println();
-            const char* error = revov::sm_submitOrder(incoming[i]);
-            if (error) {
-                Serial.print(F("[NET] order rejected: "));
-                Serial.println(error);
+    revov::sensors_update();
+    revov::gsm_update();
+
+    revov::serviceMode_update();
+
+    static bool batteryPaused = false;
+    if (revov::sensors_isBatteryCritical()) {
+        if (!batteryPaused) {
+            batteryPaused = true;
+            Serial.println(F("[BATTERY] CRITICAL - pausing all operations"));
+            revov::sm_pauseAll();
+        }
+    } else if (revov::sensors_isBatteryLow()) {
+        if (!batteryPaused) {
+            Serial.print(F("[BATTERY] LOW: "));
+            Serial.print(revov::sensors_getVoltage());
+            Serial.println(F("V - warning sent to backend"));
+            revov::eb_postBatteryWarning(revov::sensors_getVoltage());
+        }
+    } else {
+        if (batteryPaused) {
+            batteryPaused = false;
+            Serial.println(F("[BATTERY] Voltage restored - resuming operations"));
+            revov::sm_resumeAll();
+        }
+    }
+
+    if (!revov::sm_isPaused() && !revov::sm_isServiceActive()) {
+        revov::Order incoming[revov::ORDER_QUEUE_CAPACITY]{};
+        uint8_t count = 0;
+        if (revov::ws_pollOrder(incoming, count)) {
+            Serial.print(F("[NET] polled "));
+            Serial.print(count);
+            Serial.println(F(" order(s)"));
+            for (uint8_t i = 0; i < count; ++i) {
+                Serial.print(F("[NET] order id="));
+                Serial.print(incoming[i].orderId);
+                if (revov::orderIsMultiItem(incoming[i])) {
+                    Serial.print(F(" items="));
+                    Serial.print(incoming[i].itemCount);
+                } else {
+                    Serial.print(F(" shelf="));
+                    Serial.print(incoming[i].shelfId);
+                    Serial.print(F(" qty="));
+                    Serial.print(incoming[i].quantity);
+                    Serial.print(F(" slot="));
+                    Serial.print(incoming[i].startSlot);
+                }
+                Serial.println();
+                const char* error = revov::sm_submitOrder(incoming[i]);
+                if (error) {
+                    Serial.print(F("[NET] order rejected: "));
+                    Serial.println(error);
+                }
             }
         }
     }
+
     handleSerialInput();
     revov::sm_update();
     if (millis() - lastStatusMs >= revov::STATUS_LOG_INTERVAL_MS) {

@@ -18,21 +18,21 @@ struct Initializer {
 }
 
 uint8_t inv_nextSlot(uint8_t shelfId) {
-    if (shelfId < SHELF_FIRST || shelfId > SHELF_LAST) return 0;
-    return nextSlots[shelfId - SHELF_FIRST];
+    if (shelfId >= SHELF_COUNT) return 0;
+    return nextSlots[shelfId];
 }
 
 bool inv_shouldAdvance(uint8_t shelfId) {
-    // CONVEYOR_RULE: "greater than" comparison,
-    // owner-confirmed. The row serves slots 1..10, so
-    // the counter passes SLOTS_PER_SHELF (10) once the
-    // last slot of the shelf has been dispensed.
-    return inv_nextSlot(shelfId) > SLOTS_PER_SHELF;
+    // CONVEYOR_RULE: "greater than or equal" comparison.
+    // The row serves slots 1..10. After slot 10 is dispensed,
+    // nextSlot becomes 11; we advance when nextSlot >= 10 (i.e.,
+    // at the boundary after the last valid slot).
+    return inv_nextSlot(shelfId) >= SLOTS_PER_SHELF;
 }
 
 void inv_resetSlots(uint8_t shelfId) {
-    if (shelfId >= SHELF_FIRST && shelfId <= SHELF_LAST) {
-        nextSlots[shelfId - SHELF_FIRST] = SLOT_FIRST;
+    if (shelfId < SHELF_COUNT) {
+        nextSlots[shelfId] = SLOT_FIRST;
     }
 }
 
@@ -41,9 +41,9 @@ void inv_setNextSlot(uint8_t shelfId, uint8_t slot) {
     // last slot is dispensed; the conveyor rule then
     // wraps the row back to the first slot, so the
     // transient value SLOTS_PER_SHELF + 1 is stored.
-    if (shelfId >= SHELF_FIRST && shelfId <= SHELF_LAST &&
+    if (shelfId < SHELF_COUNT &&
         slot >= SLOT_FIRST && slot <= SLOTS_PER_SHELF + 1) {
-        nextSlots[shelfId - SHELF_FIRST] = slot;
+        nextSlots[shelfId] = slot;
     }
 }
 

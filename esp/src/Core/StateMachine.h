@@ -38,10 +38,25 @@ const char* sm_stateName(State state);
  // and enqueues. Returns nullptr on success, or a static error string.
  const char* sm_submitOrder(const Order& order);
 
+// Submit multiple OrderItems at once. Validates and enqueues.
+// Returns nullptr on success, or a static error string.
+const char* sm_submitOrderItems(const OrderItem* items, uint8_t itemCount, const char* source);
+
 // Clears the queue, inventory counters, and active order, and returns
 // the machine to IDLE. Shared by the serial RESET command and the sim
 // web page reset control.
 void sm_reset();
+
+// Pause all operations (battery critical, service mode, etc.)
+void sm_pauseAll();
+// Resume all operations
+void sm_resumeAll();
+// Check if operations are paused
+bool sm_isPaused();
+// Check if service mode is active
+bool sm_isServiceActive();
+// Service mode update (called from main loop)
+void serviceMode_update();
 
 // Dispatches a single manual primitive (axis move, PICK/PLACE,
 // or door action) from the control panel, outside an order.

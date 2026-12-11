@@ -394,12 +394,18 @@ input:focus{
   font-weight: 700;
   box-shadow: 0 4px 14px rgba(255,113,1,.22);
 }
-.btn-run:hover{
-  box-shadow: 0 0 22px rgba(255,113,1,.62), 0 4px 16px rgba(255,113,1,.3);
-  transform: translateY(-1px);
-}
+  .btn-run:hover{
+    box-shadow: 0 0 22px rgba(255,113,1,.62), 0 4px 16px rgba(255,113,1,.3);
+    transform: translateY(-1px);
+  }
 
-/* Ghost / secondary */
+  .btn-ready {
+    background: var(--amber);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  /* Ghost / secondary */
 .btn-ghost{
   background: rgba(217,217,217,.05);
   border-color: rgba(217,217,217,.22);
@@ -903,25 +909,29 @@ input:focus{
         <h2>Order &amp; Instruction Handler</h2>
         <span class="panel-tag">ESP ⇄ Mega</span>
       </div>
-      <div class="panel-body">
-        <div class="field-row">
-          <div class="field">
-            <label for="shelfId">Shelf ID</label>
-            <input type="number" id="shelfId" min="1" max="5" value="1" placeholder="1">
+      <div class="panel-body" id="orderPanel">
+        <div id="md-orderPanel-v2" data-version="2">
+          <div class="field-row">
+            <div class="field">
+              <label>Order type</label>
+              <div class="seg" id="md-orderType">
+                <button class="seg-btn active" data-val="single" type="button">Single</button>
+                <button class="seg-btn" data-val="multiple" type="button">Multiple</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="md-drinkCount">Number of drink types</label>
+              <input type="number" id="md-drinkCount" min="1" max="5" value="1">
+            </div>
           </div>
+          <div id="md-rows"></div>
           <div class="field">
-            <label for="qty">Quantity</label>
-            <input type="number" id="qty" min="1" max="255" value="1" placeholder="1">
+            <label>Total: <span id="md-total">0</span>/50 drinks</label>
           </div>
-          <div class="field">
-            <label for="slotStart">Slot Start</label>
-            <input type="number" id="slotStart" min="1" max="10" value="1" placeholder="1">
+          <div class="order-actions">
+            <button class="btn btn-run"   id="md-placeOrder" type="button">ORDER</button>
+            <button class="btn btn-ready" id="md-ready"      type="button">READY</button>
           </div>
-        </div>
-
-        <div class="order-actions">
-          <button class="btn btn-run" id="orderRun" type="button">Run Order</button>
-          <button class="btn btn-ready" id="orderReady" type="button">Ready</button>
         </div>
       </div>
     </section>
@@ -940,6 +950,64 @@ input:focus{
 
   </main>
 </div>
+
+<style>
+/* Wizard styles */
+.wizard-step { animation: fadeIn 0.2s ease; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.wizard-step .hint { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+
+/* Drink type cards */
+.drink-card {
+  background: rgba(5,10,26,.6);
+  border: 1px solid rgba(217,217,217,.15);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  margin-bottom: 12px;
+  transition: border-color .2s, box-shadow .2s;
+}
+.drink-card:hover { border-color: rgba(255,113,1,.35); box-shadow: 0 0 16px rgba(255,113,1,.1); }
+.drink-card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.drink-card-num { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; color: var(--orange); min-width: 28px; }
+.drink-card-shelf-hint { font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--amber); display: none; }
+.drink-card-shelf-hint.visible { display: inline; }
+.drink-card-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; }
+.drink-card .field label { font-size: 9px; }
+
+/* Review table */
+.review-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.review-table th, .review-table td { padding: 8px 10px; text-align: center; border-bottom: 1px solid rgba(217,217,217,.1); }
+.review-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .1em; }
+.review-table td { color: var(--silver); font-family: 'JetBrains Mono', monospace; }
+.review-table tbody tr:last-child td { border-bottom: none; }
+.review-table .duplicate-shelf { color: var(--amber); }
+
+/* Running total */
+.running-total { font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 600; }
+.running-total.ok { color: var(--green); }
+.running-total.warn { color: var(--amber); }
+.running-total.error { color: var(--red); }
+
+/* Multi-drink order panel */
+.md-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;
+          align-items: end; padding: 10px;
+          background: rgba(5,10,26,.5);
+          border: 1px solid rgba(217,217,217,.12);
+          border-radius: var(--radius-sm); margin-bottom: 8px; }
+.md-row .field { display: flex; flex-direction: column; gap: 4px; }
+.md-row select, .md-row input[type=number] {
+  width: 100%; background: rgba(5,10,26,.85);
+  border: 1px solid rgba(217,217,217,.22); border-radius: var(--radius-sm);
+  color: var(--silver);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 13px; padding: 10px 12px; }
+.md-hint { grid-column: 1 / -1; font-size: 8.5px; letter-spacing: .1em;
+           text-transform: uppercase; color: var(--amber); margin-top: 4px; }
+.md-total { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; }
+.md-total.ok    { color: var(--green); }
+.md-total.warn  { color: var(--amber); }
+.md-total.error { color: var(--red); }
+</style>
 
 <script>
 /* ============================================================
@@ -980,6 +1048,119 @@ input:focus{
   let ws = null;
   let reconnectTimer = null;
   let follow = true;
+
+  /* ---------- MULTI-DRINK ORDER PANEL ---------- */
+  const md = {
+    mode: 'single', drinkCount: 1, submitting: false,
+    debounceTimers: new Map(),
+    init() {
+      this._submitTimeout = null;
+      this._lastSubmitMs = 0;
+      document.querySelectorAll('#md-orderType .seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#md-orderType .seg-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          this.mode = btn.dataset.val;
+          this.renderRows();
+        });
+      });
+      document.getElementById('md-drinkCount').addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (v >= 1 && v <= 5) { this.drinkCount = v; this.renderRows(); }
+      });
+      document.getElementById('md-placeOrder').addEventListener('click', () => this.submitOrder());
+      // READY button — manual READY signal (simulation mode).
+      // Debounced: a fast double-click sends exactly one {type:"ready"}.
+      let readyLast = 0;
+      document.getElementById('md-ready').addEventListener('click', () => {
+        const now = Date.now();
+        if (now - readyLast < 200) return;
+        readyLast = now;
+        sendCommand({ type: 'ready' });
+      });
+      this.renderRows();
+    },
+    renderRows() {
+      const c = document.getElementById('md-rows');
+      c.innerHTML = '';
+      for (let i = 0; i < this.drinkCount; i++) {
+        const row = document.createElement('div');
+        row.className = 'md-row';
+        const shelfOpts = Array.from({length: 5}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
+        const slotOpts  = Array.from({length: 10}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
+        row.innerHTML = `
+          <div class="field"><label>Shelf (1-5)</label><select class="md-shelf">${shelfOpts}</select></div>
+          <div class="field"><label>Qty (1-10)</label><input class="md-qty" type="number" min="1" max="10" value="1"></div>
+          <div class="field"><label>Slot (1-10)</label><select class="md-slot">${slotOpts}</select></div>
+        `;
+        c.appendChild(row);
+        ['shelf','qty','slot'].forEach(cls => {
+          const el = row.querySelector('.md-' + cls);
+          el.addEventListener('input', () => this.debouncedValidate());
+          el.addEventListener('change', () => this.debouncedValidate());
+        });
+      }
+      this.validateAll();
+    },
+    debouncedValidate() {
+      clearTimeout(this.debounceTimers.get('v'));
+      this.debounceTimers.set('v', setTimeout(() => this.validateAll(), 150));
+    },
+    validateAll() {
+      const rows = document.querySelectorAll('.md-row');
+      let total = 0, valid = true;
+      rows.forEach((row, i) => {
+        const shelf = parseInt(row.querySelector('.md-shelf').value, 10);
+        const qty = parseInt(row.querySelector('.md-qty').value, 10);
+        const isDup = Array.from(rows).some((r, j) => j !== i && parseInt(r.querySelector('.md-shelf').value, 10) === shelf);
+        let hint = row.querySelector('.md-hint');
+        if (isDup) {
+          if (!hint) { hint = document.createElement('div'); hint.className = 'md-hint'; row.appendChild(hint); }
+          hint.textContent = `same shelf as row ${Array.from(rows).findIndex(r => parseInt(r.querySelector('.md-shelf').value, 10) === shelf) + 1} — ESP will merge; first row's slot wins`;
+        } else if (hint) hint.remove();
+        if (qty < 1 || qty > 10) valid = false;
+        total += qty;
+      });
+      const t = document.getElementById('md-total');
+      t.textContent = total;
+      t.className = 'md-total ' + (total > 50 ? 'error' : total > 40 ? 'warn' : 'ok');
+      const btn = document.getElementById('md-placeOrder');
+      btn.disabled = !valid || total > 50 || this.submitting;
+      // Button always shows "ORDER" - no "Sending..." state
+    },
+    submitOrder() {
+      const now = Date.now();
+      if (now - (this._lastSubmitMs || 0) < 500) return;
+      this._lastSubmitMs = now;
+      if (this.submitting) return;
+      const rows = document.querySelectorAll('.md-row');
+      const items = [];
+      rows.forEach(row => {
+        items.push({
+          shelf: parseInt(row.querySelector('.md-shelf').value, 10) - 1,
+          quantity: parseInt(row.querySelector('.md-qty').value, 10),
+          startSlot: parseInt(row.querySelector('.md-slot').value, 10) - 1
+        });
+      });
+      const payload = (items.length === 1 && this.mode === 'single')
+        ? { type: 'order', shelf: items[0].shelf, quantity: items[0].quantity, startSlot: items[0].startSlot }
+        : { type: 'order', items };
+      this.submitting = true;
+      this.validateAll();
+      console.log('[SUBMIT] fired at', Date.now(), 'items=', document.querySelectorAll('.md-row').length);
+      console.log('[SUBMIT] sent payload', JSON.stringify(payload));
+      sendCommand(payload);
+
+      console.log('[SUBMIT] Waiting for order_ack/order_nack from ESP...');
+    },
+    reset() {
+      clearTimeout(this._submitTimeout);
+      this.submitting = false; this.mode = 'single'; this.drinkCount = 1;
+      document.getElementById('md-drinkCount').value = 1;
+      document.querySelectorAll('#md-orderType .seg-btn').forEach((b, i) => b.classList.toggle('active', i === 0));
+      this.renderRows();
+    }
+  };
 
   /* ---------- LOGGING ENGINE ---------- */
   function timestamp() {
@@ -1107,16 +1288,48 @@ input:focus{
       applyState(msg);
     } else if (msg.type === 'ack' || msg.type === 'error') {
       log(msg.message, msg.type === 'ack' ? 'ready' : 'error');
+    } else if (msg.type === 'order_ack') {
+      handleOrderAck(msg);
+    } else if (msg.type === 'order_nack') {
+      handleOrderNack(msg);
     } else if (msg.line !== undefined) {
       let cls = 'sys';
-      if (msg.type === 'warn' || msg.type === 'error') {
+      const type = msg.type || '';
+      if (type === 'warn' || type === 'error') {
         cls = 'error';
-      } else if (msg.type === 'log') {
+      } else if (type === 'log') {
         if (msg.line.indexOf('Instruction from ESP') === 0) cls = 'esp';
         else if (msg.line.indexOf('Mega Ready Signal') === 0) cls = 'ready';
+      } else if (type === 'step' || type === 'step_skip') {
+        cls = 'esp';
+      } else if (type === 'drink_start' || type === 'drink_end' || type === 'drink_ok') {
+        cls = 'ready';
+      } else if (type === 'order_start' || type === 'order_done') {
+        cls = 'cmd';
+      } else if (type === 'ready') {
+        cls = 'ready';
+      } else if (type === 'next_slot' || type === 'conveyor_check') {
+        cls = 'esp';
       }
-      log(msg.line, cls);
+      const prefix = type && type !== 'log' ? `[${type.toUpperCase()}] ` : '';
+      log(prefix + msg.line, cls);
     }
+  }
+
+  function handleOrderAck(msg) {
+    let text = `Order accepted: ${msg.accepted} items, ${msg.total_qty} drinks`;
+    if (msg.merged > 0) text += ` (${msg.merged} merged)`;
+    if (msg.dropped > 0) text += ` (${msg.dropped} dropped)`;
+    log(text, 'ready');
+    if (msg.dropped_items) msg.dropped_items.forEach(item => {
+      const ts = new Date(), p = n => String(n).padStart(2,'0');
+      log(`[ORDER-DROP] shelf=${item.shelf + 1} reason=${item.reason} ts=${p(ts.getHours())}:${p(ts.getMinutes())}:${p(ts.getSeconds())}`, 'error');
+    });
+    if (typeof md !== 'undefined') md.reset();
+  }
+  function handleOrderNack(msg) {
+    log(`Order rejected: ${msg.reason}`, 'error');
+    if (typeof md !== 'undefined') { md.submitting = false; md.validateAll(); }
   }
 
   /* ---------- COMMANDS ---------- */
@@ -1156,7 +1369,7 @@ input:focus{
     sendCommand({
       type: 'axis', axis: 'y',
       dir: state.yDir === 'up' ? 1 : -1,
-      position: Number(document.getElementById('yPos').value)
+      position: Number(document.getElementById('yPos').value) // UI sends 1..5, handler converts
     });
   });
 
@@ -1241,19 +1454,6 @@ input:focus{
   pollSensor();
   setInterval(pollSensor, SENSOR_MS);
 
-  /* ---------- PANEL 7 : ORDER & INSTRUCTION HANDLER ---------- */
-  document.getElementById('orderRun').addEventListener('click', () => {
-    sendCommand({
-      type: 'order',
-      shelfId: Number(document.getElementById('shelfId').value),
-      quantity: Number(document.getElementById('qty').value),
-      startSlot: Number(document.getElementById('slotStart').value)
-    });
-  });
-  document.getElementById('orderReady').addEventListener('click', () => {
-    sendCommand({ type: 'ready' });
-  });
-
   /* ---------- RESET ---------- */
   document.getElementById('resetBtn').addEventListener('click', () => {
     sendCommand({ type: 'reset' });
@@ -1262,6 +1462,7 @@ input:focus{
   /* ---------- BOOT ---------- */
   log('SATEV GROUP ▸ RevoV Control Panel initializing…', 'sys');
   log('The Ultimate Engineering — Valley → Air → Space.', 'sys');
+  md.init();
   connect();
 })();
 </script>
