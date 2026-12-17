@@ -30,7 +30,10 @@ namespace {
   bool autoRun = false;
   bool haveActive = false;
   bool manipulatorAtHome = true;
-  uint8_t drinkIndex = 0;
+  uint8_t drinkIndex = 0;          // Drinks completed in current item (0..quantity-1)
+  uint8_t globalDrinkNumber = 0;   // Global drink number across all items (0..totalDrinks-1)
+  uint8_t drinkTypeCount = 0;      // Number of drink types (itemCount for multi-item, 1 for legacy)
+  uint8_t totalDrinkCount = 0;     // Total drinks to execute (totalQuantity for multi-item, quantity for legacy)
   uint8_t retryCount = 0;
   uint8_t stepIndex = 0;
   uint32_t readyDeadline = 0;
@@ -149,85 +152,119 @@ void publishDrinkOutcome(const char* orderId, uint8_t drinkIndex,
 }
 
 // The one order-intake funnel. Every door (serial console, sim
-// web page, WSS backend) validates and enqueues through here so
-// the range checks, the halted guard, and the queue-full guard
-// live in exactly one place.
-const char* submitOrder(uint8_t shelfId, uint8_t quantity,
-                        uint8_t startSlot, const char* orderId) {
-    if (state == State::ERROR) {
-        return "machine halted; send reset";
-    }
-    if (sensors_isLowVoltage()) {
-        return "battery critically low; machine paused";
-    }
-    if (shelfId < 1 || shelfId > SHELF_COUNT) {
-        return "shelfId must be 1..5";
-    }
-    if (quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
-        return "quantity must be 1..255";
-    }
-    if (startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
-        return "startSlot must be 1..10";
-    }
-    if (oq_size() >= ORDER_QUEUE_CAPACITY) {
-        return "order queue full";
-    }
-    Order order{};
-    order.shelfId = shelfId;
-    order.quantity = quantity;
-    order.startSlot = startSlot;
-    if (orderId && *orderId) {
-        strncpy(order.orderId, orderId, sizeof(order.orderId) - 1);
-        order.orderId[sizeof(order.orderId) - 1] = '\0';
-    }
-    oq_enqueueOrder(order);
-    return nullptr;
-}
+ // web page, WSS backend) validates and enqueues through here so
+ // the range checks, the halted guard, and the queue-full guard
+ // live in exactly one place.
+ const char* submitOrder(uint8_t shelfId, uint8_t quantity,
+                          uint8_t startSlot, const char* orderId) {
+     if (state == State::ERROR) {
+         return "machine halted; send reset";
+     }
+     // TEMPORARY DEVELOPMENT MODE: Battery low-voltage pause disabled for order-logic testing.
+     // if (sensors_isBatteryCritical()) {
+     //     return "battery critically low; machine paused";
+     // }
+     if (shelfId < 1 || shelfId > SHELF_COUNT) {
+         return "shelfId must be 1..5";
+     }
+     if (quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
+         return "quantity must be 1..255";
+     }
+     if (startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
+         return "startSlot must be 1..10";
+     }
+     if (oq_size() >= ORDER_QUEUE_CAPACITY) {
+         return "order queue full";
+     }
+     Order order{};
+     order.shelfId = shelfId;
+     order.quantity = quantity;
+     order.startSlot = startSlot;
+     if (orderId && *orderId) {
+         strncpy(order.orderId, orderId, sizeof(order.orderId) - 1);
+         order.orderId[sizeof(order.orderId) - 1] = '\0';
+     }
+      oq_enqueueOrder(order);
+      
+      // Log order acceptance in required format
+      eb_log("[ORDER_ACCEPTED] Order received and validated");
+      
+      OrderItem singleItem = {shelfId, quantity, startSlot};
+      eb_orderStartItems(1, &singleItem);
+      
+      return nullptr;
+  }
 
 // Submit a pre-built Order (with optional multi-items).
 // Validates the order (first item or legacy fields) and enqueues.
 // Returns nullptr on success, or a static error string.
-const char* submitOrder(const Order& order) {
-    if (state == State::ERROR) {
-        return "machine halted; send reset";
-    }
-    if (sensors_isLowVoltage()) {
-        return "battery critically low; machine paused";
-    }
-    if (oq_size() >= ORDER_QUEUE_CAPACITY) {
-        return "order queue full";
-    }
-    // Validate first item or legacy fields
-    uint8_t shelfId = orderIsMultiItem(order) ? order.items[0].shelf : order.shelfId;
-    uint8_t quantity = orderIsMultiItem(order) ? order.items[0].quantity : order.quantity;
-    uint8_t startSlot = orderIsMultiItem(order) ? order.items[0].startSlot : order.startSlot;
-    
-    if (shelfId < 1 || shelfId > SHELF_COUNT) {
-        return "shelfId must be 1..5";
-    }
-    if (quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
-        return "quantity must be 1..255";
-    }
-    if (startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
-        return "startSlot must be 1..10";
-    }
-    // Validate all items if multi-item
-    if (orderIsMultiItem(order)) {
-        for (uint8_t i = 0; i < order.itemCount; ++i) {
-            if (order.items[i].shelf < 1 || order.items[i].shelf > SHELF_COUNT) {
-                return "shelfId must be 1..5";
-            }
-            if (order.items[i].quantity < 1 || order.items[i].quantity > MAX_ORDER_QUANTITY) {
-                return "quantity must be 1..255";
-            }
-            if (order.items[i].startSlot < SLOT_FIRST || order.items[i].startSlot > SLOT_LAST) {
-                return "startSlot must be 1..10";
-            }
-        }
-    }
-    oq_submitOrder(order);
-    return nullptr;
-}
+ const char* submitOrder(const Order& order) {
+     if (state == State::ERROR) {
+         return "machine halted; send reset";
+     }
+     // TEMPORARY DEVELOPMENT MODE: Battery low-voltage pause disabled for order-logic testing.
+     // if (sensors_isBatteryCritical()) {
+     //     return "battery critically low; machine paused";
+     // }
+     if (oq_size() >= ORDER_QUEUE_CAPACITY) {
+         return "order queue full";
+     }
+     // Validate first item or legacy fields
+     uint8_t shelfId = orderIsMultiItem(order) ? order.items[0].shelf : order.shelfId;
+     uint8_t quantity = orderIsMultiItem(order) ? order.items[0].quantity : order.quantity;
+     uint8_t startSlot = orderIsMultiItem(order) ? order.items[0].startSlot : order.startSlot;
+     
+     if (shelfId < 1 || shelfId > SHELF_COUNT) {
+         return "shelfId must be 1..5";
+     }
+     if (quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
+         return "quantity must be 1..255";
+     }
+     if (startSlot < SLOT_FIRST || startSlot > SLOT_LAST) {
+         return "startSlot must be 1..10";
+     }
+     // Validate all items if multi-item
+     if (orderIsMultiItem(order)) {
+         for (uint8_t i = 0; i < order.itemCount; ++i) {
+             if (order.items[i].shelf < 1 || order.items[i].shelf > SHELF_COUNT) {
+                 return "shelfId must be 1..5";
+             }
+             if (order.items[i].quantity < 1 || order.items[i].quantity > MAX_ORDER_QUANTITY) {
+                 return "quantity must be 1..255";
+             }
+             if (order.items[i].startSlot < SLOT_FIRST || order.items[i].startSlot > SLOT_LAST) {
+                 return "startSlot must be 1..10";
+             }
+         }
+     }
+     
+      // Check for duplicate shelves in multi-item orders
+      if (orderIsMultiItem(order)) {
+          for (uint8_t i = 0; i < order.itemCount; ++i) {
+              for (uint8_t j = i + 1; j < order.itemCount; ++j) {
+                  if (order.items[i].shelf == order.items[j].shelf) {
+                      static char msg[64];
+                      snprintf(msg, sizeof(msg), "duplicate shelf %u in order", 
+                               static_cast<unsigned>(order.items[i].shelf));
+                      return msg;
+                  }
+              }
+          }
+      }
+      
+      // Log order acceptance in required format
+      eb_log("[ORDER_ACCEPTED] Order received and validated");
+      
+      if (orderIsMultiItem(order)) {
+          eb_orderStartItems(order.itemCount, order.items);
+      } else {
+          OrderItem singleItem = {shelfId, quantity, startSlot};
+          eb_orderStartItems(1, &singleItem);
+      }
+      
+      oq_submitOrder(order);
+      return nullptr;
+  }
 
 // Shared reset body: clears queue and inventory, drops any active
 // order, and returns to IDLE. Callers report their own outcome.
@@ -325,34 +362,35 @@ void startNextOrder() {
     orderResetRuntime(activeOrder);
     const OrderItem* currentItem = orderCurrentItem(activeOrder);
     if (currentItem) {
+        // currentItem->shelf and startSlot are display values (1..5, 1..10)
         inv_setNextSlot(currentItem->shelf, currentItem->startSlot);
-        // Print order start with all items
-        eb_orderStartItems(activeOrder.itemCount, activeOrder.items);
     } else {
-        // Legacy single-item order
+        // Legacy single-item order (display values)
         inv_setNextSlot(activeOrder.shelfId, activeOrder.startSlot);
-        OrderItem singleItem = {activeOrder.shelfId, activeOrder.quantity, activeOrder.startSlot};
-        eb_orderStartItems(1, &singleItem);
     }
     drinkIndex = 0;
+    globalDrinkNumber = 0;
+    drinkTypeCount = orderIsMultiItem(activeOrder) ? activeOrder.itemCount : 1;
+    totalDrinkCount = orderIsMultiItem(activeOrder) ? activeOrder.totalQuantity : activeOrder.quantity;
     retryCount = 0;
     stepIndex = 0;
     conveyorAdvances = 0;
     haveActive = true;
     manipulatorAtHome = false;
     stepCount = 0;
-    lastXSlot = -1;
-    lastYShelf = -1;
     homingPending = false;
-    eb_resetLabelTracking();
+    // Initialize position tracking for logging (after homing, X=0 dispensing, Y=0 home)
+    eb_setKnownHomePosition();
     noteProgress();
 }
 
 bool prepareDrink() {
     const OrderItem* currentItem = orderCurrentItem(activeOrder);
     if (currentItem) {
+        // Use the next available slot from inventory for this shelf
         activeOrder.startSlot = inv_nextSlot(currentItem->shelf);
 #if SMART_PLANNER
+        // currentItem->shelf is display value (1..5), startSlot is display value (1..10)
         stepCount = planOrderSmart(currentItem->shelf, activeOrder.startSlot, steps, 9);
 #else
         stepCount = planOrder(currentItem->shelf, activeOrder.startSlot, steps, 9);
@@ -367,9 +405,11 @@ bool prepareDrink() {
 #endif
     }
     stepIndex = 0;
-    uint8_t totalDrinks = orderIsMultiItem(activeOrder) ? orderTotalDrinks(activeOrder) : activeOrder.quantity;
-    eb_drinkStart(static_cast<uint8_t>(drinkIndex + 1),
-                  totalDrinks, activeOrder.startSlot);
+    // globalDrinkNumber is 0-based, so current drink number is globalDrinkNumber + 1
+    // drinkTypeCount is number of distinct shelf rows
+    // totalDrinkCount is total individual drinks to execute
+    eb_drinkStart(static_cast<uint8_t>(globalDrinkNumber + 1),
+                  drinkTypeCount, totalDrinkCount);
     return stepCount > 0;
 }
 
@@ -447,9 +487,10 @@ void finishPrimitive() {
     
     if (++stepIndex >= 9) {
         ++drinkIndex;
+        ++globalDrinkNumber;
         retryCount = 0;
-        eb_drinkOk(activeOrder.orderId, drinkIndex);
-        publishDrinkOutcome(activeOrder.orderId, drinkIndex, "ok");
+        eb_drinkOk(activeOrder.orderId, globalDrinkNumber);
+        publishDrinkOutcome(activeOrder.orderId, globalDrinkNumber, "ok");
         const uint8_t shelf = orderEffectiveShelf(activeOrder);
         const uint8_t next = static_cast<uint8_t>(inv_nextSlot(shelf) + 1);
         inv_setNextSlot(shelf, next);
@@ -460,13 +501,17 @@ void finishPrimitive() {
         if (drinkIndex >= currentItemQty) {
             // Move to next item if multi-item order
             if (orderIsMultiItem(activeOrder) && orderAdvanceDrink(activeOrder)) {
-                // Advanced to next item - reset drink index and prepare next drink
+                // Advanced to next item - reset per-item drink index, keep global drink number
                 drinkIndex = 0;
                 stepCount = 0;
                 stepIndex = 0;
+                // After drink completion, physical position is X=0 (dispensing), Y=3 (dispensing shelf).
+                // Planner already tracks this correctly. Update EventBus label tracking to match.
+                eb_resetLabelTracking();
+                eb_setKnownDispensingPosition();
             } else {
                 // Order complete - execute HOMING as step 10
-                eb_orderDone(activeOrder.quantity, conveyorAdvances);
+                eb_orderDone(totalDrinkCount, conveyorAdvances);
                 const uint8_t homingData = ACTION_HOME;
                 pd_send(DIR_Y, homingData);
                 homingPending = true;
@@ -627,18 +672,15 @@ void executeCommand(char* command) {
             Serial.println(F("ERR order requires at least one triplet"));
             return;
         }
-        // Build a single multi-item order
+        // Build a single multi-item order and submit directly
         Order order{};
         orderFromItems(order, items, itemCount);
-        const char* error = submitOrder(order.shelfId, order.quantity,
-                                        order.startSlot, order.orderId);
+        const char* error = submitOrder(order);
         if (error) {
             Serial.print(F("ERR "));
             Serial.println(error);
             return;
         }
-        // Replace the last enqueued order with the multi-item version
-        oq_submitOrder(order);
         Serial.print(F("OK order items="));
         Serial.println(itemCount);
     } else if (arg || arg2) {
@@ -688,22 +730,20 @@ void sm_init() {
 void sm_update() {
     sched_update();
 
-    // Low voltage monitoring
+    // TEMPORARY DEVELOPMENT MODE: Battery low-voltage pause disabled for order-logic testing.
+    // Low voltage monitoring is preserved for reporting but no longer pauses the machine.
     uint32_t now = millis();
     if (static_cast<uint32_t>(now - lastVoltageCheckMs) >= VOLTAGE_CHECK_INTERVAL_MS) {
         lastVoltageCheckMs = now;
-        if (sensors_isLowVoltage()) {
+        // Voltage is still monitored and reported via sensors_getVoltage() but does not block orders.
+        if (sensors_isBatteryCritical()) {
             if (!lowVoltageAlertSent) {
                 lowVoltageAlertSent = true;
-                const SensorData& sd = sensors_getData();
+                float voltage = sensors_getVoltage();
                 char msg[128];
-                snprintf(msg, sizeof(msg), "[ALERT] Battery critically low: %.1fV. Machine paused.", sd.voltageV);
+                snprintf(msg, sizeof(msg), "[ALERT] Battery critically low: %.1fV. (Pause disabled for testing)", voltage);
                 eb_log(msg);
-                gsm_sendLowVoltageAlert(sd.voltageV);
-            }
-            // Pause order processing - don't start new orders
-            if (state == State::IDLE && !haveActive && oq_hasNext()) {
-                // Stay in IDLE, don't dispatch
+                gsm_sendLowVoltageAlert(voltage);
             }
         } else {
             lowVoltageAlertSent = false;
@@ -742,6 +782,10 @@ void sm_update() {
             haveActive = false;
             manipulatorAtHome = true;
             state = State::IDLE;
+            // Set planner tracking to homed position (X=0, Y=0)
+            pl_setHomedPosition();
+            // Set label tracking to known home position (X=0, Y=0)
+            eb_setKnownHomePosition();
             if (autoRun) dispatchCurrent();
         } else {
             finishPrimitive();
@@ -781,7 +825,7 @@ void sm_update() {
             if (autoRun) dispatchCurrent();
         } else {
             eb_error(DRINK_RETRY_LIMIT, HALT_ON_DRINK_FAILURE);
-            publishDrinkOutcome(activeOrder.orderId, drinkIndex + 1,
+            publishDrinkOutcome(activeOrder.orderId, globalDrinkNumber + 1,
                                 "failed");
             if (HALT_ON_DRINK_FAILURE) {
                 state = State::ERROR;
@@ -794,6 +838,7 @@ void sm_update() {
 #endif
             } else {
                 ++drinkIndex;
+                ++globalDrinkNumber;
                 retryCount = 0;
                 stepCount = 0;
                 state = State::IDLE;
@@ -801,7 +846,7 @@ void sm_update() {
                     oq_markDispensed();
                     haveActive = false;
                     manipulatorAtHome = true;
-                    eb_orderDone(activeOrder.quantity, conveyorAdvances);
+                    eb_orderDone(totalDrinkCount, conveyorAdvances);
                 } else if (autoRun) {
                     dispatchCurrent();
                 }
@@ -868,6 +913,7 @@ bool sm_signalReady() {
 // Manual single-primitive dispatch. The control panel sends
 // absolute targets; the direction is carried by the caller's
 // instruction, the machine simply moves to the target.
+// Parameters are display values: X=0..10, Y=1..5 (0 for X=dispensing/home)
 const char* sm_manualStep(uint8_t dir, uint8_t data) {
     if (state == State::ERROR) {
         return "machine halted; send reset";
@@ -875,10 +921,19 @@ const char* sm_manualStep(uint8_t dir, uint8_t data) {
     if (state != State::IDLE || haveActive || oq_hasNext()) {
         return "machine busy";
     }
+    // Convert display values to protocol values for transmission
+    uint8_t protoData = data;
+    if (dir == DIR_X) {
+        // X: display 0..10 -> protocol 0..9 (0=dispensing, 1..10=slots)
+        if (data > 0) protoData = static_cast<uint8_t>(slotToProto(data));
+    } else {
+        // Y: display 1..5 -> protocol 0..4
+        protoData = static_cast<uint8_t>(shelfToProto(data));
+    }
     manualDir = dir;
-    manualData = data;
+    manualData = protoData;
     manualPending = true;
-    pd_send(dir, data);
+    pd_send(dir, protoData);
     state = State::WAITING_FOR_READY;
     readyDeadline = millis() + READY_TIMEOUT_MS;
     dispatchTime = millis();

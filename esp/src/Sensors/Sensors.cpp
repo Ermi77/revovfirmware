@@ -170,64 +170,6 @@ bool sensors_isBatteryCritical() { return batteryState == BatteryState::Critical
 float sensors_getTemperatureC() { return filteredTemperature; }
 float sensors_getTemperatureF() { return filteredTemperature * 9.0f / 5.0f + 32.0f; }
 
-bool gsm_init() {
-    if (!gsmInitialized) return false;
-    char resp[64];
-    gsm_sendAT("AT", resp, sizeof(resp), 1000);
-    if (strstr(resp, "OK") == nullptr) return false;
-    gsm_sendAT("AT+CMGF=1", resp, sizeof(resp), 1000);  // Text mode
-    gsm_sendAT("AT+CNMI=2,1", resp, sizeof(resp), 1000); // New SMS handling
-    return true;
-}
-
-bool gsm_sendSMS(const char* number, const char* message) {
-    if (!gsmInitialized) return false;
-    char cmd[64];
-    char resp[128];
-    snprintf(cmd, sizeof(cmd), "AT+CMGS=\"%s\"", number);
-    gsmSerial.print(cmd);
-    gsmSerial.write(26);  // Ctrl+Z
-    uint32_t start = millis();
-    while (millis() - start < 10000) {
-        while (gsmSerial.available()) {
-            char c = gsmSerial.read();
-            if (c == '>') {
-                gsmSerial.print(message);
-                gsmSerial.write(26);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool gsm_sendData(const char* apn, const char* host, uint16_t port, const char* path, const char* payload) {
-    if (!gsmInitialized) return false;
-    char cmd[128];
-    char resp[128];
-    snprintf(cmd, sizeof(cmd), "AT+QICSGP=1,1,\"%s\",\"\",\"\",1", apn);
-    gsm_sendAT(cmd, resp, sizeof(resp), 5000);
-    snprintf(cmd, sizeof(cmd), "AT+QIOPEN=1,0,\"TCP\",\"%s\",%d,0,0", host, port);
-    gsm_sendAT(cmd, resp, sizeof(resp), 10000);
-    if (strstr(resp, "OK") == nullptr && strstr(resp, "CONNECT") == nullptr) return false;
-    size_t payloadLen = strlen(payload);
-    snprintf(cmd, sizeof(cmd), "AT+QISEND=0,%d", payloadLen);
-    gsmSerial.println(cmd);
-    delay(100);
-    gsmSerial.print(payload);
-    delay(500);
-    gsm_sendAT("AT+QICLOSE=0", resp, sizeof(resp), 5000);
-    return true;
-}
-
-void gsm_update() {
-    if (!gsmInitialized) return;
-    while (gsmSerial.available()) {
-        // Handle incoming SMS/data
-        gsmSerial.read();
-    }
-}
-
 const char* sensors_batteryStateName() {
     switch (batteryState) {
         case BatteryState::Normal: return "NORMAL";

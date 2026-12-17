@@ -69,6 +69,20 @@ void sendError(uint8_t num, const char* message) {
     sendTo(num, buffer, serializeJson(document, buffer, sizeof(buffer)));
 }
 
+// Broadcast sensor data to all connected WebSocket clients
+void broadcastSensorData() {
+    if (wsServer().connectedClients() == 0) return;
+    JsonDocument document;
+    document["type"] = "sensor_status";
+    document["voltage"] = sensors_getVoltage();
+    document["batteryState"] = sensors_batteryStateName();
+    document["temperatureC"] = sensors_getTemperatureC();
+    document["temperatureF"] = sensors_getTemperatureF();
+    document["gsmStatus"] = sensors_gsmStatusName();
+    char buffer[512];
+    wsServer().broadcastTXT(buffer, serializeJson(document, buffer, sizeof(buffer)));
+}
+
 // ---- inbound commands -------------------------------------------
 
 // Range-checks the decimal fields as longs first so an
@@ -77,12 +91,13 @@ void sendError(uint8_t num, const char* message) {
 // the page shows the identical errors the serial console
 // prints for the same triplet.
 // Accepts both legacy single-drink format and new multi-item format.
+// All values are display values: shelf 1..5, startSlot 1..10
 void submitOrderCommand(uint8_t num, JsonObjectConst root) {
     Serial.println(F("[DBG-1] ws order received"));
     // Check for new multi-item format first
     JsonArrayConst items = root["items"].as<JsonArrayConst>();
     if (!items.isNull()) {
-        // New multi-item format: {"type":"order","items":[{"shelf":0,"quantity":1,"startSlot":4},...]}
+        // New multi-item format: {"type":"order","items":[{"shelf":1,"quantity":1,"startSlot":7},...]}
         OrderItem parsedItems[MAX_ORDER_ITEMS]{};
         uint8_t itemCount = 0;
         for (JsonVariantConst item : items) {
@@ -99,17 +114,17 @@ void submitOrderCommand(uint8_t num, JsonObjectConst root) {
             int shelf = itemObj["shelf"].as<int>();
             int quantity = itemObj["quantity"].as<int>();
             int startSlot = itemObj["startSlot"].as<int>();
-            // Protocol values: shelf 0..4, quantity 1..10, startSlot 0..9
-            if (shelf < 0 || shelf > 4) {
-                sendError(num, "shelf must be 0..4");
+            // Display values: shelf 1..5, quantity 1..10, startSlot 1..10
+            if (shelf < 1 || shelf > 5) {
+                sendError(num, "shelf must be 1..5");
                 return;
             }
             if (quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
                 sendError(num, "quantity must be 1..10");
                 return;
             }
-            if (startSlot < 0 || startSlot > 9) {
-                sendError(num, "startSlot must be 0..9");
+            if (startSlot < 1 || startSlot > 10) {
+                sendError(num, "startSlot must be 1..10");
                 return;
             }
             if (itemCount < MAX_ORDER_ITEMS) {
@@ -132,9 +147,9 @@ void submitOrderCommand(uint8_t num, JsonObjectConst root) {
         return;
     }
 
-    // Legacy single-drink format: {"type":"order","shelf":2,"quantity":1,"startSlot":4}
-    // OR old UI format: {"type":"order","shelfId":2,"quantity":1,"startSlot":4}
-    // Uses protocol values (0-based)
+    // Legacy single-drink format: {"type":"order","shelf":2,"quantity":1,"startSlot":7}
+    // OR old UI format: {"type":"order","shelfId":2,"quantity":1,"startSlot":7}
+    // Uses display values (1-based): shelf 1..5, startSlot 1..10
     JsonVariantConst shelfVar = root["shelf"] | root["shelfId"];
     if (!shelfVar.is<int>() || !root["quantity"].is<int>() ||
         !root["startSlot"].is<int>()) {
@@ -145,12 +160,12 @@ void submitOrderCommand(uint8_t num, JsonObjectConst root) {
     const long quantity = root["quantity"].as<int>();
     const long startSlot = root["startSlot"].as<int>();
     const char* error = nullptr;
-    if (shelf < 0 || shelf > 4) {
-        error = "shelf must be 0..4";
+    if (shelf < 1 || shelf > 5) {
+        error = "shelf must be 1..5";
     } else if (quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
         error = "quantity must be 1..10";
-    } else if (startSlot < 0 || startSlot > 9) {
-        error = "startSlot must be 0..9";
+    } else if (startSlot < 1 || startSlot > 10) {
+        error = "startSlot must be 1..10";
     } else {
         error = sm_submitOrder(static_cast<uint8_t>(shelf),
                                static_cast<uint8_t>(quantity),
@@ -167,13 +182,13 @@ void submitOrderCommand(uint8_t num, JsonObjectConst root) {
                  static_cast<unsigned>(quantity),
                  static_cast<unsigned>(startSlot));
         eb_log(line);
-        sendAck(num, "OK order groups=1");
+        sendAck(num, "OK order accepted");
     }
 }
 
 // A trajectory is a single drink through the identical intake
 // funnel, logged identically, tagged web-traj.
-// Uses protocol values (0-based): shelf 0..4, slot 0..9
+// Uses display values (1-based): shelf 1..5, slot 1..10
 void submitTrajectoryCommand(uint8_t num, JsonObjectConst root) {
     if (!root["shelf"].is<int>() || !root["slot"].is<int>()) {
         sendError(num, "trajectory requires shelf and slot");
@@ -182,16 +197,16 @@ void submitTrajectoryCommand(uint8_t num, JsonObjectConst root) {
     const long shelf = root["shelf"].as<int>();
     const long slot = root["slot"].as<int>();
     const char* error = nullptr;
-    if (shelf < 0 || shelf > 4) {
-        error = "shelf must be 0..4";
-    } else if (slot < 0 || slot > 9) {
-        error = "slot must be 0..9";
+    if (shelf < 1 || shelf > 5) {
+        error = "shelf must be 1..5";
+    } else if (slot < 1 || slot > 10) {
+        error = "slot must be 1..10";
     } else {
         error = sm_submitOrder(static_cast<uint8_t>(shelf), 1,
                                static_cast<uint8_t>(slot), "web-traj");
     }
     if (error) sendError(num, error);
-    else sendAck(num, "OK order groups=1");
+    else sendAck(num, "OK order accepted");
 }
 
 // Manual axis move from the control panel. The panel sends
@@ -227,7 +242,7 @@ void axisCommand(uint8_t num, JsonObjectConst root) {
         target = row;
         // The X row carries a slot index: 0 is the
         // dispensing area and 1..SLOTS_PER_SHELF
-        // are the pickup slots.
+        // are the pickup slots. Display values: 0..10.
         if (target < 0 || target > SLOT_LAST) {
             sendError(num, "row must be 0..10");
             return;
@@ -238,12 +253,11 @@ void axisCommand(uint8_t num, JsonObjectConst root) {
             return;
         }
         target = root["position"].as<int>();
-        // UI sends display values 1..5, convert to protocol 0..4
+        // UI sends display values 1..5
         if (target < 1 || target > 5) {
             sendError(num, "position must be 1..5");
             return;
         }
-        target -= 1; // Convert to protocol shelf index
     }
     const char* error = sm_manualStep(isX ? DIR_X : DIR_Y,
                                       static_cast<uint8_t>(target));
@@ -395,9 +409,9 @@ void handleCommand(uint8_t num, uint8_t* payload, size_t length) {
         // simulation this arms the READY; the signal is
         // logged only when the ESP actually consumes it.
         if (sm_signalReady()) {
-            sendAck(num, "OK mega ready signal");
+            sendAck(num, "Ready signal Received");
         } else {
-            sendAck(num, "OK mega ready signal (ignored: not waiting)");
+            sendAck(num, "Ready signal Received (ignored: not waiting)");
         }
     } else if (strcmp(type, "reset") == 0) {
         // Same path as the serial RESET command.
@@ -480,6 +494,14 @@ void webui_service() {
     if (!serving) return;
     httpServer().handleClient();
     wsServer().loop();
+
+    // Periodically broadcast sensor data to connected clients
+    static uint32_t lastSensorBroadcast = 0;
+    const uint32_t now = millis();
+    if (now - lastSensorBroadcast >= 2000) { // Every 2 seconds
+        lastSensorBroadcast = now;
+        broadcastSensorData();
+    }
 #endif
 }
 

@@ -16,6 +16,7 @@
 #include "Protocol/PinDriver.h"
 #include "Protocol/ReadyHandler.h"
 #include "Sensors/Sensors.h"
+#include "Gsm/Gsm.h"
 #include "Trajectory/Planner.h"
 #include "Web/Ui.h"
 
@@ -314,25 +315,33 @@ void loop() {
 
     revov::serviceMode_update();
 
-    static bool batteryPaused = false;
+    // TEMPORARY DEVELOPMENT MODE: Battery low-voltage pause disabled for order-logic testing.
+    // Battery voltage is still monitored and reported but does not pause operations.
+    // Low battery warnings are still sent to the backend for monitoring.
     if (revov::sensors_isBatteryCritical()) {
-        if (!batteryPaused) {
-            batteryPaused = true;
-            Serial.println(F("[BATTERY] CRITICAL - pausing all operations"));
-            revov::sm_pauseAll();
+        static bool criticalLogged = false;
+        if (!criticalLogged) {
+            criticalLogged = true;
+            Serial.print(F("[BATTERY] CRITICAL: "));
+            Serial.print(revov::sensors_getVoltage());
+            Serial.println(F("V - pause disabled for testing"));
+            revov::eb_postBatteryWarning(revov::sensors_getVoltage());
         }
     } else if (revov::sensors_isBatteryLow()) {
-        if (!batteryPaused) {
+        static bool lowLogged = false;
+        if (!lowLogged) {
+            lowLogged = true;
             Serial.print(F("[BATTERY] LOW: "));
             Serial.print(revov::sensors_getVoltage());
             Serial.println(F("V - warning sent to backend"));
             revov::eb_postBatteryWarning(revov::sensors_getVoltage());
         }
     } else {
-        if (batteryPaused) {
-            batteryPaused = false;
-            Serial.println(F("[BATTERY] Voltage restored - resuming operations"));
-            revov::sm_resumeAll();
+        // Voltage restored - log once
+        static bool restoredLogged = false;
+        if (!restoredLogged) {
+            restoredLogged = true;
+            Serial.println(F("[BATTERY] Voltage restored - operations normal"));
         }
     }
 

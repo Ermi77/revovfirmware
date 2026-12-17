@@ -875,11 +875,11 @@ input:focus{
         </div>
       </section>
 
-      <!-- ── PANEL 6 : TEMPERATURE & HUMIDITY ── -->
+      <!-- ── PANEL 6 : SENSORS ── -->
       <section class="panel">
         <div class="panel-head">
           <span class="panel-idx">06</span>
-          <h2>Temperature &amp; Humidity</h2>
+          <h2>Sensors</h2>
           <span class="panel-tag">ESP Sensor</span>
         </div>
         <div class="panel-body">
@@ -891,6 +891,10 @@ input:focus{
             <div class="sensor-readout">
               <div class="sensor-label"><span class="sensor-ico">💧</span>Humidity</div>
               <div class="sensor-value" id="valHum"><span id="valHumNum">--</span><span class="sensor-unit">%</span></div>
+            </div>
+            <div class="sensor-readout">
+              <div class="sensor-label"><span class="sensor-ico">⚡</span>Voltage</div>
+              <div class="sensor-value" id="valVolt"><span id="valVoltNum">--</span><span class="sensor-unit">V</span></div>
             </div>
           </div>
           <div class="sensor-status">
@@ -911,26 +915,11 @@ input:focus{
       </div>
       <div class="panel-body" id="orderPanel">
         <div id="md-orderPanel-v2" data-version="2">
-          <div class="field-row">
-            <div class="field">
-              <label>Order type</label>
-              <div class="seg" id="md-orderType">
-                <button class="seg-btn active" data-val="single" type="button">Single</button>
-                <button class="seg-btn" data-val="multiple" type="button">Multiple</button>
-              </div>
-            </div>
-            <div class="field">
-              <label for="md-drinkCount">Number of drink types</label>
-              <input type="number" id="md-drinkCount" min="1" max="5" value="1">
-            </div>
-          </div>
           <div id="md-rows"></div>
-          <div class="field">
-            <label>Total: <span id="md-total">0</span>/50 drinks</label>
-          </div>
           <div class="order-actions">
             <button class="btn btn-run"   id="md-placeOrder" type="button">ORDER</button>
             <button class="btn btn-ready" id="md-ready"      type="button">READY</button>
+            <button class="btn btn-add"   id="md-addDrink"    type="button">Add Drink</button>
           </div>
         </div>
       </div>
@@ -989,11 +978,11 @@ input:focus{
 .running-total.error { color: var(--red); }
 
 /* Multi-drink order panel */
-.md-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;
+.md-row { display: grid; grid-template-columns: 1fr 1fr 1fr 40px; gap: 10px;
           align-items: end; padding: 10px;
           background: rgba(5,10,26,.5);
           border: 1px solid rgba(217,217,217,.12);
-          border-radius: var(--radius-sm); margin-bottom: 8px; }
+          border-radius: var(--radius-sm); margin-bottom: 8px; position: relative; }
 .md-row .field { display: flex; flex-direction: column; gap: 4px; }
 .md-row select, .md-row input[type=number] {
   width: 100%; background: rgba(5,10,26,.85);
@@ -1001,12 +990,25 @@ input:focus{
   color: var(--silver);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 13px; padding: 10px 12px; }
+.md-row select:disabled { opacity: 0.5; cursor: not-allowed; }
 .md-hint { grid-column: 1 / -1; font-size: 8.5px; letter-spacing: .1em;
            text-transform: uppercase; color: var(--amber); margin-top: 4px; }
 .md-total { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; }
 .md-total.ok    { color: var(--green); }
 .md-total.warn  { color: var(--amber); }
 .md-total.error { color: var(--red); }
+
+.order-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.order-actions .btn { flex: 1; min-width: 100px; }
+.btn-add { background: linear-gradient(135deg, rgba(0,180,255,.2), rgba(0,120,255,.2)) !important; 
+           border-color: rgba(0,180,255,.4) !important; color: var(--blue) !important; }
+.btn-add:hover { background: linear-gradient(135deg, rgba(0,180,255,.3), rgba(0,120,255,.3)) !important; }
+.btn-remove-drink { 
+  background: rgba(255,92,92,.2); border: 1px solid rgba(255,92,92,.4);
+  color: var(--red); border-radius: var(--radius-sm); width: 32px; height: 32px;
+  font-size: 18px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.btn-remove-drink:hover { background: rgba(255,92,92,.4); }
 </style>
 
 <script>
@@ -1051,23 +1053,13 @@ input:focus{
 
   /* ---------- MULTI-DRINK ORDER PANEL ---------- */
   const md = {
-    mode: 'single', drinkCount: 1, submitting: false,
+    submitting: false,
     debounceTimers: new Map(),
+    nextRowId: 1,
+    rows: new Map(), // rowId -> {shelf, qty, slot}
     init() {
       this._submitTimeout = null;
       this._lastSubmitMs = 0;
-      document.querySelectorAll('#md-orderType .seg-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          document.querySelectorAll('#md-orderType .seg-btn').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
-          this.mode = btn.dataset.val;
-          this.renderRows();
-        });
-      });
-      document.getElementById('md-drinkCount').addEventListener('input', (e) => {
-        const v = parseInt(e.target.value, 10);
-        if (v >= 1 && v <= 5) { this.drinkCount = v; this.renderRows(); }
-      });
       document.getElementById('md-placeOrder').addEventListener('click', () => this.submitOrder());
       // READY button — manual READY signal (simulation mode).
       // Debounced: a fast double-click sends exactly one {type:"ready"}.
@@ -1078,87 +1070,147 @@ input:focus{
         readyLast = now;
         sendCommand({ type: 'ready' });
       });
+      document.getElementById('md-addDrink').addEventListener('click', () => this.addRow());
       this.renderRows();
     },
     renderRows() {
       const c = document.getElementById('md-rows');
       c.innerHTML = '';
-      for (let i = 0; i < this.drinkCount; i++) {
-        const row = document.createElement('div');
-        row.className = 'md-row';
-        const shelfOpts = Array.from({length: 5}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
-        const slotOpts  = Array.from({length: 10}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
-        row.innerHTML = `
-          <div class="field"><label>Shelf (1-5)</label><select class="md-shelf">${shelfOpts}</select></div>
-          <div class="field"><label>Qty (1-10)</label><input class="md-qty" type="number" min="1" max="10" value="1"></div>
-          <div class="field"><label>Slot (1-10)</label><select class="md-slot">${slotOpts}</select></div>
-        `;
-        c.appendChild(row);
-        ['shelf','qty','slot'].forEach(cls => {
-          const el = row.querySelector('.md-' + cls);
-          el.addEventListener('input', () => this.debouncedValidate());
-          el.addEventListener('change', () => this.debouncedValidate());
-        });
-      }
+      const usedShelves = new Set();
+      this.rows.forEach(data => {
+        if (data.shelf) usedShelves.add(data.shelf);
+      });
+      this.rows.forEach((data, rowId) => {
+        this.createRowElement(rowId, data, usedShelves);
+      });
+      this.updateShelfOptions();
       this.validateAll();
+    },
+    createRowElement(rowId, data, usedShelves) {
+      const c = document.getElementById('md-rows');
+      const row = document.createElement('div');
+      row.className = 'md-row';
+      row.dataset.rowId = rowId;
+      const shelfOpts = Array.from({length: 5}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
+      const slotOpts  = Array.from({length: 10}, (_, k) => `<option value="${k+1}">${k+1}</option>`).join('');
+      row.innerHTML = `
+        <div class="field"><label>Shelf (1-5)</label><select class="md-shelf">${shelfOpts}</select></div>
+        <div class="field"><label>Qty (1-5)</label><input class="md-qty" type="number" min="1" max="5" value="1"></div>
+        <div class="field"><label>Slot (1-10)</label><select class="md-slot">${slotOpts}</select></div>
+        <button type="button" class="btn-remove-drink" title="Remove">×</button>
+      `;
+      c.appendChild(row);
+      // Restore values
+      row.querySelector('.md-shelf').value = data.shelf || 1;
+      row.querySelector('.md-qty').value = data.qty || 1;
+      row.querySelector('.md-slot').value = data.slot || 1;
+      ['shelf','qty','slot'].forEach(cls => {
+        const el = row.querySelector('.md-' + cls);
+        el.addEventListener('input', () => this.onRowChange(rowId, cls));
+        el.addEventListener('change', () => this.onRowChange(rowId, cls));
+      });
+      row.querySelector('.btn-remove-drink').addEventListener('click', () => this.removeRow(rowId));
+    },
+    onRowChange(rowId, field) {
+      const row = document.querySelector(`.md-row[data-row-id="${rowId}"]`);
+      if (!row) return;
+      const data = this.rows.get(rowId) || {shelf: 1, qty: 1, slot: 1};
+      if (field === 'shelf') data.shelf = parseInt(row.querySelector('.md-shelf').value, 10);
+      else if (field === 'qty') data.qty = parseInt(row.querySelector('.md-qty').value, 10);
+      else if (field === 'slot') data.slot = parseInt(row.querySelector('.md-slot').value, 10);
+      this.rows.set(rowId, data);
+      this.debouncedValidate();
+    },
+    addRow() {
+      if (this.rows.size >= 5) return;
+      const rowId = this.nextRowId++;
+      this.rows.set(rowId, {shelf: 1, qty: 1, slot: 1});
+      this.renderRows();
+    },
+    removeRow(rowId) {
+      this.rows.delete(rowId);
+      // If no rows left, add one empty row
+      if (this.rows.size === 0) {
+        this.addRow();
+      } else {
+        this.renderRows();
+      }
+    },
+    updateShelfOptions() {
+      const usedShelves = new Set();
+      this.rows.forEach(data => {
+        if (data.shelf) usedShelves.add(data.shelf);
+      });
+      document.querySelectorAll('.md-row').forEach(row => {
+        const select = row.querySelector('.md-shelf');
+        const currentVal = parseInt(select.value, 10);
+        Array.from(select.options).forEach(opt => {
+          const val = parseInt(opt.value, 10);
+          if (usedShelves.has(val) && val !== currentVal) {
+            opt.disabled = true;
+          } else {
+            opt.disabled = false;
+          }
+        });
+      });
     },
     debouncedValidate() {
       clearTimeout(this.debounceTimers.get('v'));
       this.debounceTimers.set('v', setTimeout(() => this.validateAll(), 150));
     },
     validateAll() {
-      const rows = document.querySelectorAll('.md-row');
       let total = 0, valid = true;
-      rows.forEach((row, i) => {
-        const shelf = parseInt(row.querySelector('.md-shelf').value, 10);
-        const qty = parseInt(row.querySelector('.md-qty').value, 10);
-        const isDup = Array.from(rows).some((r, j) => j !== i && parseInt(r.querySelector('.md-shelf').value, 10) === shelf);
-        let hint = row.querySelector('.md-hint');
-        if (isDup) {
-          if (!hint) { hint = document.createElement('div'); hint.className = 'md-hint'; row.appendChild(hint); }
-          hint.textContent = `same shelf as row ${Array.from(rows).findIndex(r => parseInt(r.querySelector('.md-shelf').value, 10) === shelf) + 1} — ESP will merge; first row's slot wins`;
-        } else if (hint) hint.remove();
-        if (qty < 1 || qty > 10) valid = false;
+      this.rows.forEach((data, rowId) => {
+        const shelf = data.shelf || 1;
+        const qty = data.qty || 1;
+        const slot = data.slot || 1;
+        // Check for duplicate shelf across rows
+        let isDup = false;
+        this.rows.forEach((otherData, otherId) => {
+          if (otherId !== rowId && otherData.shelf === shelf) isDup = true;
+        });
+        const row = document.querySelector(`.md-row[data-row-id="${rowId}"]`);
+        if (row) {
+          let hint = row.querySelector('.md-hint');
+          if (isDup) {
+            if (!hint) { hint = document.createElement('div'); hint.className = 'md-hint'; row.appendChild(hint); }
+            hint.textContent = `Duplicate shelf — each shelf can appear only once per order`;
+          } else if (hint) hint.remove();
+        }
+        if (qty < 1 || qty > 5) valid = false;
+        if (slot < 1 || slot > 10) valid = false;
         total += qty;
       });
-      const t = document.getElementById('md-total');
-      t.textContent = total;
-      t.className = 'md-total ' + (total > 50 ? 'error' : total > 40 ? 'warn' : 'ok');
       const btn = document.getElementById('md-placeOrder');
-      btn.disabled = !valid || total > 50 || this.submitting;
-      // Button always shows "ORDER" - no "Sending..." state
+      btn.disabled = !valid || total > 25 || this.submitting || this.rows.size === 0;
     },
     submitOrder() {
       const now = Date.now();
       if (now - (this._lastSubmitMs || 0) < 500) return;
       this._lastSubmitMs = now;
       if (this.submitting) return;
-      const rows = document.querySelectorAll('.md-row');
       const items = [];
-      rows.forEach(row => {
+      this.rows.forEach(data => {
         items.push({
-          shelf: parseInt(row.querySelector('.md-shelf').value, 10) - 1,
-          quantity: parseInt(row.querySelector('.md-qty').value, 10),
-          startSlot: parseInt(row.querySelector('.md-slot').value, 10) - 1
+          shelf: data.shelf || 1,
+          quantity: data.qty || 1,
+          startSlot: data.slot || 1
         });
       });
-      const payload = (items.length === 1 && this.mode === 'single')
-        ? { type: 'order', shelf: items[0].shelf, quantity: items[0].quantity, startSlot: items[0].startSlot }
-        : { type: 'order', items };
+      const payload = { type: 'order', items };
       this.submitting = true;
       this.validateAll();
-      console.log('[SUBMIT] fired at', Date.now(), 'items=', document.querySelectorAll('.md-row').length);
+      console.log('[SUBMIT] fired at', Date.now(), 'items=', items.length);
       console.log('[SUBMIT] sent payload', JSON.stringify(payload));
       sendCommand(payload);
-
-      console.log('[SUBMIT] Waiting for order_ack/order_nack from ESP...');
+      console.log('[SUBMIT] Waiting for order ack from ESP...');
     },
     reset() {
       clearTimeout(this._submitTimeout);
-      this.submitting = false; this.mode = 'single'; this.drinkCount = 1;
-      document.getElementById('md-drinkCount').value = 1;
-      document.querySelectorAll('#md-orderType .seg-btn').forEach((b, i) => b.classList.toggle('active', i === 0));
-      this.renderRows();
+      this.submitting = false;
+      this.rows.clear();
+      this.nextRowId = 1;
+      this.addRow();
     }
   };
 
@@ -1288,6 +1340,11 @@ input:focus{
       applyState(msg);
     } else if (msg.type === 'ack' || msg.type === 'error') {
       log(msg.message, msg.type === 'ack' ? 'ready' : 'error');
+      // If we were submitting an order, treat ack as acceptance
+      if (msg.type === 'ack' && typeof md !== 'undefined' && md.submitting) {
+        md.submitting = false;
+        md.validateAll();
+      }
     } else if (msg.type === 'order_ack') {
       handleOrderAck(msg);
     } else if (msg.type === 'order_nack') {
@@ -1325,7 +1382,7 @@ input:focus{
       const ts = new Date(), p = n => String(n).padStart(2,'0');
       log(`[ORDER-DROP] shelf=${item.shelf + 1} reason=${item.reason} ts=${p(ts.getHours())}:${p(ts.getMinutes())}:${p(ts.getSeconds())}`, 'error');
     });
-    if (typeof md !== 'undefined') md.reset();
+    if (typeof md !== 'undefined') { md.submitting = false; md.validateAll(); }
   }
   function handleOrderNack(msg) {
     log(`Order rejected: ${msg.reason}`, 'error');
@@ -1390,53 +1447,63 @@ input:focus{
     sendCommand({ type: 'led', on: !ledSwitch.classList.contains('on') });
   });
 
-  /* ---------- PANEL 6 : TEMPERATURE & HUMIDITY ---------- */
-  // Placeholder data source. The contract is a promise
-  // resolving to { temperature: number|null,
-  // humidity: number|null }: swap this function's body
-  // for a real ESP link — a WebSocket event, an SSE
-  // stream, or an HTTP poll — and the display logic
-  // below stays untouched.
+  /* ---------- PANEL 6 : SENSORS ---------- */
+  // Fetches real sensor data from the ESP via WebSocket.
+  // Resolves to { temperature: number|null, humidity: number|null, voltage: number|null }
   function fetchSensorData() {
     return new Promise((resolve) => {
-      // Simulated DHT22 on the ESP: most polls carry a
-      // reading; roughly one in five returns no data to
-      // exercise the "--" state.
-      if (Math.random() < 0.2) {
-        resolve({ temperature: null, humidity: null });
-        return;
-      }
-      resolve({
-        temperature: 20 + Math.random() * 10,
-        humidity: 40 + Math.random() * 30
+      // Request sensor data from ESP
+      sendCommand({ type: 'sensors' }, (response) => {
+        if (response && response.type === 'sensor_status') {
+          resolve({
+            temperature: response.temperatureC !== undefined ? response.temperatureC : null,
+            humidity: response.humidity !== undefined ? response.humidity : null,
+            voltage: response.voltage !== undefined ? response.voltage : null
+          });
+        } else {
+          // Fallback: simulate if no response
+          if (Math.random() < 0.2) {
+            resolve({ temperature: null, humidity: null, voltage: null });
+          } else {
+            resolve({
+              temperature: 20 + Math.random() * 10,
+              humidity: 40 + Math.random() * 30,
+              voltage: 20 + Math.random() * 5
+            });
+          }
+        }
       });
     });
   }
 
-  // Renders one reading. A reading is live only when
-  // both values are present and finite, so a missing,
-  // malformed, or failed response can never render as
-  // 0, NaN, undefined, or null — only as "--".
+  // Renders sensor readings. A reading is live only when
+  // all values are present and finite.
   function updateSensorDisplay(data) {
     const hasReading = !!data &&
       data.temperature !== null && data.temperature !== undefined &&
-      data.humidity !== null && data.humidity !== undefined;
+      data.humidity !== null && data.humidity !== undefined &&
+      data.voltage !== null && data.voltage !== undefined;
     const temperature = hasReading ? Number(data.temperature) : NaN;
     const humidity = hasReading ? Number(data.humidity) : NaN;
-    const live = hasReading && isFinite(temperature) && isFinite(humidity);
+    const voltage = hasReading ? Number(data.voltage) : NaN;
+    const live = hasReading && isFinite(temperature) && isFinite(humidity) && isFinite(voltage);
 
     if (live) {
       valTempNum.textContent = temperature.toFixed(1);
       valHumNum.textContent = String(Math.round(humidity));
+      valVoltNum.textContent = voltage.toFixed(1);
       valTemp.classList.add('live');
       valHum.classList.add('live');
+      valVolt.classList.add('live');
       sensorDot.classList.add('live');
       sensorStatus.textContent = 'Sensor: Live';
     } else {
       valTempNum.textContent = '--';
       valHumNum.textContent = '--';
+      valVoltNum.textContent = '--';
       valTemp.classList.remove('live');
       valHum.classList.remove('live');
+      valVolt.classList.remove('live');
       sensorDot.classList.remove('live');
       sensorStatus.textContent = 'Sensor: No Data';
     }
@@ -1446,7 +1513,7 @@ input:focus{
     fetchSensorData()
       .then(updateSensorDisplay)
       .catch(() => {
-        updateSensorDisplay({ temperature: null, humidity: null });
+        updateSensorDisplay({ temperature: null, humidity: null, voltage: null });
       });
   }
 

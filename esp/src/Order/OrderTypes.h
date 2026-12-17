@@ -12,9 +12,9 @@ constexpr uint8_t MAX_ORDER_ITEMS = 5;
 
 // Single drink selection within an order
 struct OrderItem {
-    uint8_t shelf;       // 0..4 (protocol value)
+    uint8_t shelf;       // 1..5 (display value)
     uint8_t quantity;    // 1..10
-    uint8_t startSlot;   // 0..9 (protocol value)
+    uint8_t startSlot;   // 1..10 (display value)
 };
 
 // Extended order with multiple drink items
@@ -77,7 +77,7 @@ inline uint8_t orderEffectiveStartSlot(const Order& order) {
     return order.startSlot;
 }
 
-// Initialize order from legacy single-item format
+// Initialize order from legacy single-item format (display values: shelf 1..5, slot 1..10)
 inline void orderFromLegacy(Order& order, uint8_t shelfId, uint8_t quantity,
                             uint8_t startSlot, const char* orderId = "") {
     order = {};
@@ -91,7 +91,7 @@ inline void orderFromLegacy(Order& order, uint8_t shelfId, uint8_t quantity,
     }
 }
 
-// Initialize order from multi-item format
+// Initialize order from multi-item format (display values: shelf 1..5, slot 1..10)
 inline void orderFromItems(Order& order, const OrderItem* items, uint8_t count,
                            const char* orderId = "") {
     order = {};

@@ -34,7 +34,8 @@ uint8_t planOrderSmart(uint8_t shelfId, uint8_t startSlot, Cmd* steps,
 // Tracked manipulator position. int8_t: -1 = unknown /
 // needs homing. An unknown position always moves — the
 // planner never assumes where the machine is.
-void pl_resetTracking();                     // boot, home, E-stop
+void pl_resetTracking();                     // boot, E-stop
+void pl_setHomedPosition();                  // after homing: X=0, Y=0
 void pl_noteSettled(uint8_t dir, uint8_t data);  // after a READY pulse
 void pl_noteConveyorSettled();               // after a conveyor advance
 bool pl_shouldMoveX(int8_t targetSlot);

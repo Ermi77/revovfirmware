@@ -78,4 +78,10 @@ void eb_advanceLabelTracking(uint8_t dir, uint8_t data);
 // Reset label tracking for a new order
 void eb_resetLabelTracking();
 
+// Set known home position after homing (X=0 dispensing, Y=0 home)
+void eb_setKnownHomePosition();
+
+// Set known dispensing position after drink completion (X=0 dispensing, Y=3 dispensing shelf)
+void eb_setKnownDispensingPosition();
+
 }  // namespace revov

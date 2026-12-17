@@ -70,6 +70,9 @@ constexpr uint8_t PIN_TEMP_SENSOR = 35;     // ADC1_CH7 - NTC or analog temp sen
 // GSM UART2
 constexpr uint8_t PIN_GSM_TX = 17;          // OUT (TX2)
 constexpr uint8_t PIN_GSM_RX = 16;          // IN (RX2)
+constexpr uint8_t PIN_GSM_PWRKEY = 4;       // GSM power key
+constexpr uint8_t PIN_GSM_RST = 5;          // GSM reset
+constexpr uint8_t PIN_GSM_DTR = 18;         // GSM DTR (sleep control)
 
 // Battery management
 constexpr float VOLTAGE_DIVIDER_RATIO = 5.0f;  // B25: 5:1 divider (25V -> 5V, but ESP32 ADC max 3.3V)
